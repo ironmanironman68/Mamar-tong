@@ -1,0 +1,1836 @@
+/* Mamar Tong — website app.
+   Plain JavaScript + the Supabase client. All accounts, posts, friends and
+   messages live in Supabase; Row Level Security (supabase/schema.sql)
+   decides what each signed-in person can see. */
+
+"use strict";
+
+/* ---------------- Config & state ---------------- */
+
+const CONFIG = window.MAMAR_TONG_CONFIG || {};
+
+// Fail-safe: if the owner pastes the Supabase service_role / secret key by
+// mistake, refuse to start. That key bypasses all security rules and must
+// never be shipped to visitors.
+function looksLikeSecretKey(key) {
+  if (typeof key !== "string") return false;
+  if (key.startsWith("sb_secret_")) return true;
+  const parts = key.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(
+      atob(parts[1].replaceAll("-", "+").replaceAll("_", "/")));
+    return payload.role === "service_role";
+  } catch {
+    return false;
+  }
+}
+const SECRET_KEY_PASTED = looksLikeSecretKey(CONFIG.SUPABASE_ANON_KEY);
+const CONFIGURED =
+  !SECRET_KEY_PASTED &&
+  typeof CONFIG.SUPABASE_URL === "string" &&
+  CONFIG.SUPABASE_URL.startsWith("https://") &&
+  !CONFIG.SUPABASE_URL.includes("PASTE_") &&
+  typeof CONFIG.SUPABASE_ANON_KEY === "string" &&
+  CONFIG.SUPABASE_ANON_KEY.length > 20 &&
+  !CONFIG.SUPABASE_ANON_KEY.includes("PASTE_");
+
+let db = null;               // Supabase client
+let currentUser = null;      // auth user
+let currentProfile = null;   // row from public.profiles
+let currentView = "home";
+let currentParams = {};
+let realtimeChannel = null;
+let chatPollTimer = null;
+let currentChatIsGroup = false;
+let passwordRecovery = false;
+const profileCache = new Map();
+
+const COLORS = [
+  ["Tea Green", "#0e7a4f"],
+  ["Cha Amber", "#f2a541"],
+  ["Cha Brown", "#c96a1e"],
+  ["Sky", "#3a86c8"],
+  ["Rose", "#d94f70"],
+  ["Purple", "#7b5ea7"],
+  ["Teal", "#14919b"],
+  ["Leaf", "#6aa84f"],
+  ["Sunset", "#e4572e"],
+  ["Navy", "#274156"],
+  ["Black", "#111111"],
+  ["White", "#ffffff"],
+];
+
+const REACTIONS = [
+  ["like", "👍", "Like"],
+  ["love", "❤️", "Love"],
+  ["haha", "😆", "Haha"],
+];
+
+const viewEl = document.getElementById("view");
+const authEl = document.getElementById("auth-view");
+const appEl = document.getElementById("app-view");
+
+/* ---------------- Small helpers ---------------- */
+
+function esc(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function initials(name) {
+  const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "?";
+  return (parts[0][0] + (parts[1] ? parts[1][0] : "")).toUpperCase();
+}
+
+function textColorFor(hex) {
+  const h = String(hex || "#0e7a4f").replace("#", "");
+  if (h.length !== 6) return "#ffffff";
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.72 ? "#1c2420" : "#ffffff";
+}
+
+function avatarHtml(profile, size = "md") {
+  if (!profile) return `<span class="avatar avatar-${size}" style="background:#999;color:#fff">?</span>`;
+  const bg = profile.avatar_color || "#0e7a4f";
+  return `<span class="avatar avatar-${size}" style="background:${esc(bg)};color:${textColorFor(bg)}"
+    aria-hidden="true">${esc(initials(profile.display_name))}</span>`;
+}
+
+function timeAgo(iso) {
+  const then = new Date(iso).getTime();
+  const seconds = Math.max(1, Math.floor((Date.now() - then) / 1000));
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(iso).toLocaleDateString(undefined, {
+    day: "numeric", month: "short", year: "numeric",
+  });
+}
+
+function toast(message, isError = false) {
+  const root = document.getElementById("toast-root");
+  const el = document.createElement("div");
+  el.className = "toast" + (isError ? " error" : "");
+  el.textContent = message;
+  root.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+function friendlyError(error) {
+  const msg = (error && error.message) || String(error || "Something went wrong");
+  if (/duplicate key|already exists|unique/i.test(msg)) {
+    return "That username is already taken. Try another one.";
+  }
+  if (/invalid login credentials/i.test(msg)) {
+    return "Email or password is not correct.";
+  }
+  if (/email not confirmed/i.test(msg)) {
+    return "Please confirm your email first — check your inbox for the confirmation link.";
+  }
+  if (/friends-only post can only/i.test(msg)) {
+    return "A friends-only post can only be shared with friends.";
+  }
+  return msg;
+}
+
+function loadingHtml(text = "Loading…") {
+  return `<div class="loading" role="status">${esc(text)}</div>`;
+}
+
+function emptyHtml(icon, text) {
+  return `<div class="card empty-state"><span class="big" aria-hidden="true">${icon}</span>${esc(text)}</div>`;
+}
+
+function openModal(html) {
+  const root = document.getElementById("modal-root");
+  root.innerHTML = `<div class="modal-backdrop" data-close-modal>
+      <div class="modal" role="dialog" aria-modal="true">${html}</div>
+    </div>`;
+  const first = root.querySelector("input, textarea, select, button");
+  if (first) first.focus();
+}
+
+function closeModal() {
+  document.getElementById("modal-root").innerHTML = "";
+}
+
+function confirmModal(title, body, confirmLabel = "Yes") {
+  return new Promise((resolve) => {
+    openModal(`
+      <h2>${esc(title)}</h2>
+      <p>${esc(body)}</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-confirm="no">Cancel</button>
+        <button type="button" class="btn btn-danger" data-confirm="yes">${esc(confirmLabel)}</button>
+      </div>`);
+    document.getElementById("modal-root").querySelectorAll("[data-confirm]")
+      .forEach((btn) => btn.addEventListener("click", () => {
+        closeModal();
+        resolve(btn.dataset.confirm === "yes");
+      }));
+  });
+}
+
+/* ---------------- Data helpers ---------------- */
+
+async function fetchProfiles(ids) {
+  const wanted = [...new Set((ids || []).filter(Boolean))];
+  const missing = wanted.filter((id) => !profileCache.has(id));
+  if (missing.length) {
+    const { data, error } = await db.from("profiles").select("*").in("id", missing);
+    if (error) throw error;
+    (data || []).forEach((p) => profileCache.set(p.id, p));
+  }
+  const map = new Map();
+  wanted.forEach((id) => { if (profileCache.has(id)) map.set(id, profileCache.get(id)); });
+  return map;
+}
+
+async function fetchProfile(id) {
+  const map = await fetchProfiles([id]);
+  return map.get(id) || null;
+}
+
+async function loadFriendships() {
+  const { data, error } = await db
+    .from("friendships")
+    .select("*")
+    .or(`requester_id.eq.${currentUser.id},addressee_id.eq.${currentUser.id}`);
+  if (error) throw error;
+  const friends = new Set();
+  const incoming = new Set();
+  const outgoing = new Set();
+  (data || []).forEach((row) => {
+    const other = row.requester_id === currentUser.id ? row.addressee_id : row.requester_id;
+    if (row.status === "accepted") friends.add(other);
+    else if (row.addressee_id === currentUser.id) incoming.add(other);
+    else outgoing.add(other);
+  });
+  return { rows: data || [], friends, incoming, outgoing };
+}
+
+function friendState(friendships, profileId) {
+  if (profileId === currentUser.id) return "self";
+  if (friendships.friends.has(profileId)) return "friend";
+  if (friendships.incoming.has(profileId)) return "incoming";
+  if (friendships.outgoing.has(profileId)) return "outgoing";
+  return "none";
+}
+
+function personActionsHtml(profile, state) {
+  const id = esc(profile.id);
+  const messageBtn = `<button type="button" class="btn btn-small" data-action="message-person" data-id="${id}">✉ Message</button>`;
+  switch (state) {
+    case "self":
+      return `<button type="button" class="btn btn-small" data-action="edit-profile">Edit profile</button>`;
+    case "friend":
+      return `${messageBtn}
+        <button type="button" class="btn btn-small btn-ghost" data-action="unfriend" data-id="${id}">Unfriend</button>`;
+    case "incoming":
+      return `<button type="button" class="btn btn-small btn-primary" data-action="accept-friend" data-id="${id}">Accept</button>
+        <button type="button" class="btn btn-small btn-ghost" data-action="decline-friend" data-id="${id}">Decline</button>`;
+    case "outgoing":
+      return `<span class="post-meta">Request sent</span>
+        <button type="button" class="btn btn-small btn-ghost" data-action="cancel-request" data-id="${id}">Cancel</button>`;
+    default:
+      return `<button type="button" class="btn btn-small btn-primary" data-action="add-friend" data-id="${id}">Add friend</button>
+        ${messageBtn}`;
+  }
+}
+
+function personRowHtml(profile, friendships) {
+  const state = friendState(friendships, profile.id);
+  return `<div class="person-row">
+    ${avatarHtml(profile)}
+    <div class="person-info">
+      <button type="button" class="post-author" data-action="open-profile" data-id="${esc(profile.id)}">${esc(profile.display_name)}</button>
+      <div class="sub">@${esc(profile.username)}${profile.hometown ? ` · ${esc(profile.hometown)}` : ""}</div>
+    </div>
+    <div class="person-actions">${personActionsHtml(profile, state)}</div>
+  </div>`;
+}
+
+/* ---------------- Posts ---------------- */
+
+async function enrichPosts(posts) {
+  if (!posts.length) return [];
+  const postIds = posts.map((p) => p.id);
+  const sharedIds = posts.map((p) => p.shared_post_id).filter(Boolean);
+
+  let sharedPosts = [];
+  if (sharedIds.length) {
+    // Row Level Security filters out shared originals you may not see.
+    const { data, error } = await db.from("posts").select("*").in("id", sharedIds);
+    if (error) throw error;
+    sharedPosts = data || [];
+  }
+
+  const authorIds = [
+    ...posts.map((p) => p.author_id),
+    ...sharedPosts.map((p) => p.author_id),
+  ];
+  const profiles = await fetchProfiles(authorIds);
+  const sharedById = new Map(sharedPosts.map((p) => [p.id, p]));
+
+  const { data: reactionRows, error: reactionError } = await db
+    .from("reactions").select("*").in("post_id", postIds);
+  if (reactionError) throw reactionError;
+
+  const { data: commentRows, error: commentError } = await db
+    .from("comments").select("id, post_id").in("post_id", postIds);
+  if (commentError) throw commentError;
+
+  return posts.map((post) => {
+    const reactions = (reactionRows || []).filter((r) => r.post_id === post.id);
+    const counts = {};
+    reactions.forEach((r) => { counts[r.reaction] = (counts[r.reaction] || 0) + 1; });
+    const mine = reactions.find((r) => r.user_id === currentUser.id);
+    const shared = post.shared_post_id ? sharedById.get(post.shared_post_id) : null;
+    return {
+      post,
+      author: profiles.get(post.author_id) || null,
+      shared,
+      sharedAuthor: shared ? profiles.get(shared.author_id) || null : null,
+      counts,
+      myReaction: mine ? mine.reaction : null,
+      commentCount: (commentRows || []).filter((c) => c.post_id === post.id).length,
+    };
+  });
+}
+
+function postHtml(item) {
+  const { post, author, shared, sharedAuthor, counts, myReaction, commentCount } = item;
+  const authorName = author ? author.display_name : "Former member";
+  const visibilityLabel = post.visibility === "friends" ? "👥 Friends only" : "🌍 Everyone";
+  const reactionSummary = REACTIONS
+    .filter(([key]) => counts[key])
+    .map(([key, emoji]) => `${emoji} ${counts[key]}`)
+    .join("  ");
+
+  let sharedHtml = "";
+  if (post.shared_post_id) {
+    if (shared) {
+      sharedHtml = `<div class="shared-post">
+        <div class="post-head">
+          ${avatarHtml(sharedAuthor, "sm")}
+          <div>
+            <button type="button" class="post-author" data-action="open-profile" data-id="${esc(shared.author_id)}">${esc(sharedAuthor ? sharedAuthor.display_name : "Former member")}</button>
+            <div class="post-meta">${esc(timeAgo(shared.created_at))}</div>
+          </div>
+        </div>
+        <p class="post-content">${esc(shared.content)}</p>
+      </div>`;
+    } else {
+      sharedHtml = `<div class="shared-post unavailable">
+        This shared post is not available to you (it may be friends-only or deleted).
+      </div>`;
+    }
+  }
+
+  const reactionButtons = REACTIONS.map(([key, emoji, label]) => `
+    <button type="button" class="btn btn-small ${myReaction === key ? "active" : ""}"
+      data-action="react" data-id="${esc(post.id)}" data-reaction="${key}"
+      aria-pressed="${myReaction === key}">${emoji} ${label}</button>`).join("");
+
+  return `<article class="card" data-post-card="${esc(post.id)}">
+    <div class="post-head">
+      ${avatarHtml(author)}
+      <div style="flex:1;min-width:0">
+        <button type="button" class="post-author" data-action="open-profile" data-id="${esc(post.author_id)}">${esc(authorName)}</button>
+        <div class="post-meta">@${esc(author ? author.username : "unknown")} · ${esc(timeAgo(post.created_at))} · ${visibilityLabel}</div>
+      </div>
+      ${post.author_id === currentUser.id
+        ? `<button type="button" class="btn btn-small btn-ghost" data-action="delete-post" data-id="${esc(post.id)}">Delete</button>`
+        : ""}
+    </div>
+    ${post.content ? `<p class="post-content">${esc(post.content)}</p>` : ""}
+    ${sharedHtml}
+    ${reactionSummary ? `<div class="reaction-counts">${esc(reactionSummary)}</div>` : ""}
+    <div class="post-actions">
+      ${reactionButtons}
+      <button type="button" class="btn btn-small" data-action="toggle-comments" data-id="${esc(post.id)}">
+        💬 Comments${commentCount ? ` (${commentCount})` : ""}
+      </button>
+      <button type="button" class="btn btn-small" data-action="share-post" data-id="${esc(post.id)}"
+        data-visibility="${esc(post.visibility)}">↗ Share</button>
+    </div>
+    <div class="comments" id="comments-${esc(post.id)}" hidden></div>
+  </article>`;
+}
+
+async function postsListHtml(posts, emptyText) {
+  if (!posts.length) return emptyHtml("🍵", emptyText);
+  const enriched = await enrichPosts(posts);
+  return enriched.map(postHtml).join("");
+}
+
+function composerHtml() {
+  return `<section class="card composer">
+    <form id="composer-form">
+      <label class="visually-hidden" for="composer-text">Write a post</label>
+      <textarea id="composer-text" maxlength="5000"
+        placeholder="What's on your mind, ${esc(currentProfile.display_name.split(" ")[0])}?"></textarea>
+      <div class="composer-row">
+        <label for="composer-visibility">Who can see this?</label>
+        <select id="composer-visibility">
+          <option value="everyone">🌍 Everyone on Mamar Tong</option>
+          <option value="friends">👥 Friends only</option>
+        </select>
+        <span class="spacer"></span>
+        <button type="submit" class="btn btn-primary">Post</button>
+      </div>
+    </form>
+  </section>`;
+}
+
+/* ---------------- Views: Home, Friends, Search ---------------- */
+
+async function renderHome() {
+  viewEl.innerHTML = `<h1>Home</h1>${composerHtml()}<div id="feed">${loadingHtml("Loading your feed…")}</div>`;
+  const { data, error } = await db
+    .from("posts").select("*").order("created_at", { ascending: false }).limit(50);
+  if (error) throw error;
+  const feed = document.getElementById("feed");
+  if (feed && currentView === "home") {
+    feed.innerHTML = await postsListHtml(
+      data || [],
+      "No posts yet. Write the first one above, then invite your friends to Mamar Tong."
+    );
+  }
+}
+
+async function renderFriends() {
+  viewEl.innerHTML = `<h1>Friends</h1>${loadingHtml("Loading people…")}`;
+  const friendships = await loadFriendships();
+  const { data: people, error } = await db
+    .from("profiles").select("*").neq("id", currentUser.id)
+    .order("display_name").limit(200);
+  if (error) throw error;
+  (people || []).forEach((p) => profileCache.set(p.id, p));
+
+  const byId = new Map((people || []).map((p) => [p.id, p]));
+  const pick = (ids) => [...ids].map((id) => byId.get(id)).filter(Boolean);
+  const incoming = pick(friendships.incoming);
+  const friends = pick(friendships.friends);
+  const outgoing = pick(friendships.outgoing);
+  const suggestions = (people || []).filter(
+    (p) => friendState(friendships, p.id) === "none"
+  );
+
+  const section = (title, list, emptyText) => `
+    <section class="card"><h2>${esc(title)}</h2>
+      ${list.length ? list.map((p) => personRowHtml(p, friendships)).join("")
+                    : `<p class="post-meta">${esc(emptyText)}</p>`}
+    </section>`;
+
+  if (currentView !== "friends") return;
+  viewEl.innerHTML = `<h1>Friends</h1>
+    ${incoming.length ? section("Friend requests", incoming, "") : ""}
+    ${section(`Your friends (${friends.length})`, friends,
+      "No friends yet. Send a request below, or search for people.")}
+    ${outgoing.length ? section("Requests you sent", outgoing, "") : ""}
+    ${section("People on Mamar Tong", suggestions,
+      "No new people to suggest right now. Share the website link so friends can join.")}
+  `;
+}
+
+async function renderSearch(params = {}) {
+  const query = (params.q || "").trim();
+  viewEl.innerHTML = `<h1>Search</h1>
+    <section class="card">
+      <form id="search-form" role="search">
+        <label for="search-input">Search people and posts</label>
+        <div class="composer-row">
+          <input id="search-input" type="search" value="${esc(query)}"
+            placeholder="Try a name, @username, hometown, or a word from a post"
+            autocomplete="off" enterkeyhint="search" style="flex:1">
+          <button type="submit" class="btn btn-primary">Search</button>
+        </div>
+      </form>
+    </section>
+    <div id="search-results">${query ? loadingHtml("Searching…") : ""}</div>`;
+
+  const input = document.getElementById("search-input");
+  if (input && !query) input.focus();
+  if (!query) {
+    const friendships = await loadFriendships();
+    const { data: people, error } = await db
+      .from("profiles").select("*").neq("id", currentUser.id)
+      .order("created_at", { ascending: false }).limit(20);
+    if (error) throw error;
+    const box = document.getElementById("search-results");
+    if (box && currentView === "search") {
+      box.innerHTML = `<section class="card"><h2>Newest members</h2>
+        ${(people || []).length
+          ? people.map((p) => personRowHtml(p, friendships)).join("")
+          : `<p class="post-meta">You are the first member. Share the link to invite friends.</p>`}
+      </section>`;
+    }
+    return;
+  }
+
+  const escapeLike = (text) => text
+    .replaceAll("\\", "").replaceAll("%", "").replaceAll("*", "")
+    .replaceAll("_", "\\_");
+  const like = `%${escapeLike(query)}%`;
+  const usernameQuery = escapeLike(query.replace(/^@/, "").toLowerCase());
+  const friendships = await loadFriendships();
+
+  // Separate queries (merged below) so names with spaces or commas in the
+  // search text cannot break PostgREST's or() filter syntax.
+  const peopleQueries = await Promise.all([
+    db.from("profiles").select("*").ilike("display_name", like).limit(30),
+    db.from("profiles").select("*").ilike("username", `%${usernameQuery}%`).limit(30),
+    db.from("profiles").select("*").ilike("hometown", like).limit(30),
+  ]);
+  for (const result of peopleQueries) {
+    if (result.error) throw result.error;
+  }
+  const peopleById = new Map();
+  peopleQueries.forEach((result) =>
+    (result.data || []).forEach((person) => peopleById.set(person.id, person)));
+  const people = [...peopleById.values()];
+
+  const { data: posts, error: postsError } = await db
+    .from("posts").select("*").ilike("content", like)
+    .order("created_at", { ascending: false }).limit(30);
+  if (postsError) throw postsError;
+
+  const box = document.getElementById("search-results");
+  if (!box || currentView !== "search") return;
+  box.innerHTML = `
+    <section class="card"><h2>People</h2>
+      ${(people || []).length
+        ? people.map((p) => personRowHtml(p, friendships)).join("")
+        : `<p class="post-meta">No people matched “${esc(query)}”.</p>`}
+    </section>
+    <h2 style="margin:18px 0 12px">Posts</h2>
+    ${await postsListHtml(posts || [], `No posts matched “${query}”.`)}
+  `;
+}
+
+/* ---------------- Views: Notifications ---------------- */
+
+function notificationText(notification, actor) {
+  const name = actor ? actor.display_name : "Someone";
+  switch (notification.type) {
+    case "friend_request": return `${name} sent you a friend request.`;
+    case "friend_accepted": return `${name} accepted your friend request.`;
+    case "comment": return `${name} commented on your post.`;
+    case "reaction": return `${name} reacted to your post.`;
+    case "message": return `${name} sent you a message.`;
+    default: return `${name} did something on Mamar Tong.`;
+  }
+}
+
+async function renderNotifications() {
+  viewEl.innerHTML = `<h1>Notifications</h1>${loadingHtml("Loading notifications…")}`;
+  const { data, error } = await db
+    .from("notifications").select("*")
+    .order("created_at", { ascending: false }).limit(50);
+  if (error) throw error;
+  const actors = await fetchProfiles((data || []).map((n) => n.actor_id));
+  if (currentView !== "notifications") return;
+
+  if (!(data || []).length) {
+    viewEl.innerHTML = `<h1>Notifications</h1>${emptyHtml("🔔", "Nothing yet. Friend requests, comments, reactions and messages will show up here.")}`;
+    return;
+  }
+
+  viewEl.innerHTML = `<h1>Notifications</h1>
+    <section class="card">
+      <div class="composer-row" style="margin:0 0 8px">
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-small" data-action="mark-all-notifications">Mark all as read</button>
+      </div>
+      ${data.map((n) => {
+        const actor = actors.get(n.actor_id);
+        return `<div class="notification-row ${n.is_read ? "" : "unread"}">
+          ${avatarHtml(actor)}
+          <div class="notification-text">
+            ${esc(notificationText(n, actor))}
+            <span class="post-meta">${esc(timeAgo(n.created_at))}</span>
+          </div>
+          <button type="button" class="btn btn-small" data-action="open-notification"
+            data-id="${esc(n.id)}" data-type="${esc(n.type)}"
+            data-actor="${esc(n.actor_id || "")}"
+            data-conversation="${esc(n.conversation_id || "")}"
+            data-post="${esc(n.post_id || "")}">Open</button>
+        </div>`;
+      }).join("")}
+    </section>`;
+}
+
+async function renderSinglePost(postId) {
+  viewEl.innerHTML = `<h1>Post</h1>${loadingHtml("Loading post…")}`;
+  const { data, error } = await db.from("posts").select("*").eq("id", postId).maybeSingle();
+  if (error) throw error;
+  if (currentView !== "post") return;
+  viewEl.innerHTML = `<h1>Post</h1>
+    ${data ? await postsListHtml([data], "")
+           : emptyHtml("🔒", "This post is not available to you. It may be friends-only or deleted.")}`;
+}
+
+/* ---------------- Views: Profile ---------------- */
+
+async function renderProfile(params = {}) {
+  const profileId = params.id || currentUser.id;
+  viewEl.innerHTML = loadingHtml("Loading profile…");
+  const profile = await fetchProfile(profileId);
+  if (!profile) {
+    viewEl.innerHTML = emptyHtml("👤", "This profile could not be found.");
+    return;
+  }
+  const friendships = await loadFriendships();
+  const isSelf = profile.id === currentUser.id;
+
+  const { data: posts, error } = await db
+    .from("posts").select("*").eq("author_id", profile.id)
+    .order("created_at", { ascending: false }).limit(50);
+  if (error) throw error;
+
+  let friendsHtml = "";
+  if (isSelf && friendships.friends.size) {
+    const friendProfiles = await fetchProfiles([...friendships.friends]);
+    friendsHtml = `<section class="card"><h2>Friends (${friendships.friends.size})</h2>
+      ${[...friendProfiles.values()].map((p) => personRowHtml(p, friendships)).join("")}
+    </section>`;
+  }
+
+  if (currentView !== "profile") return;
+  viewEl.innerHTML = `
+    <section class="card">
+      <div class="profile-cover" style="background:${esc(profile.cover_color)}"></div>
+      <div class="profile-head">
+        ${avatarHtml(profile, "lg")}
+        <div class="who">
+          <h1>${esc(profile.display_name)}</h1>
+          <div class="profile-username">@${esc(profile.username)}</div>
+        </div>
+        <div class="person-actions">${personActionsHtml(profile, friendState(friendships, profile.id))}</div>
+      </div>
+      ${profile.bio ? `<p class="profile-bio">${esc(profile.bio)}</p>` : ""}
+      <p class="profile-facts">
+        ${profile.hometown ? `📍 ${esc(profile.hometown)} · ` : ""}
+        Joined ${esc(new Date(profile.created_at).toLocaleDateString(undefined, { month: "long", year: "numeric" }))}
+      </p>
+      ${isSelf ? `<hr><button type="button" class="btn" data-action="logout">Log out</button>` : ""}
+    </section>
+    ${friendsHtml}
+    <h2 style="margin:18px 0 12px">${isSelf ? "Your posts" : `Posts by ${esc(profile.display_name.split(" ")[0])}`}</h2>
+    ${await postsListHtml(posts || [], isSelf ? "You have not posted yet." : "No posts to show here.")}
+  `;
+}
+
+function colorSwatchesHtml(field, selected) {
+  return `<div class="color-swatches" role="radiogroup" aria-label="${esc(field)} color">
+    ${COLORS.map(([name, hex]) => `
+      <button type="button" class="swatch ${selected.toLowerCase() === hex ? "selected" : ""}"
+        style="background:${hex};color:${textColorFor(hex)}"
+        data-action="pick-color" data-field="${esc(field)}" data-color="${hex}"
+        data-color-name="${esc(name)}" title="${esc(name)}" aria-label="${esc(name)}"
+        aria-checked="${selected.toLowerCase() === hex}" role="radio">${name === "Black" || name === "White" ? esc(name) : ""}</button>`).join("")}
+  </div>`;
+}
+
+function colorName(hex) {
+  const found = COLORS.find(([, value]) => value === String(hex).toLowerCase());
+  return found ? found[0] : hex;
+}
+
+function renderEditProfile() {
+  const p = currentProfile;
+  viewEl.innerHTML = `<h1>Edit profile</h1>
+    <section class="card">
+      <div class="profile-preview-cover" id="cover-preview" style="background:${esc(p.cover_color)}"></div>
+      <div style="margin:-34px 0 14px 10px" id="avatar-preview">${avatarHtml(p, "lg")}</div>
+      <form id="edit-profile-form">
+        <div class="field">
+          <label for="edit-name">Name</label>
+          <input id="edit-name" type="text" maxlength="80" value="${esc(p.display_name)}" required>
+        </div>
+        <div class="field">
+          <label for="edit-username">Username</label>
+          <input id="edit-username" type="text" maxlength="30" value="${esc(p.username)}"
+            pattern="[a-z0-9_]{3,30}" required>
+          <div class="hint">Lowercase letters, numbers and underscores, 3–30 characters.</div>
+        </div>
+        <div class="field">
+          <label for="edit-bio">Bio</label>
+          <textarea id="edit-bio" maxlength="300" rows="3">${esc(p.bio)}</textarea>
+        </div>
+        <div class="field">
+          <label for="edit-hometown">Hometown</label>
+          <input id="edit-hometown" type="text" maxlength="80" value="${esc(p.hometown)}">
+        </div>
+        <div class="field">
+          <label>Avatar color</label>
+          ${colorSwatchesHtml("avatar", p.avatar_color)}
+          <div class="swatch-name" id="avatar-color-name">${esc(colorName(p.avatar_color))}</div>
+          <input type="hidden" id="edit-avatar-color" value="${esc(p.avatar_color)}">
+        </div>
+        <div class="field">
+          <label>Cover color</label>
+          ${colorSwatchesHtml("cover", p.cover_color)}
+          <div class="swatch-name" id="cover-color-name">${esc(colorName(p.cover_color))}</div>
+          <input type="hidden" id="edit-cover-color" value="${esc(p.cover_color)}">
+        </div>
+        <div class="composer-row">
+          <button type="submit" class="btn btn-primary">Save changes</button>
+          <button type="button" class="btn btn-ghost" data-nav="profile">Cancel</button>
+        </div>
+      </form>
+    </section>`;
+}
+
+/* ---------------- Views: Inbox & chat ---------------- */
+
+async function loadConversations() {
+  const { data: myMemberships, error: memberError } = await db
+    .from("conversation_members").select("*").eq("user_id", currentUser.id);
+  if (memberError) throw memberError;
+  if (!(myMemberships || []).length) return [];
+
+  const convIds = myMemberships.map((m) => m.conversation_id);
+  const myReadAt = new Map(myMemberships.map((m) => [m.conversation_id, m.last_read_at]));
+
+  const { data: conversations, error: convError } = await db
+    .from("conversations").select("*").in("id", convIds);
+  if (convError) throw convError;
+
+  const { data: allMembers, error: allMembersError } = await db
+    .from("conversation_members").select("*").in("conversation_id", convIds);
+  if (allMembersError) throw allMembersError;
+
+  const profiles = await fetchProfiles((allMembers || []).map((m) => m.user_id));
+
+  const { data: recentMessages, error: messageError } = await db
+    .from("messages").select("*").in("conversation_id", convIds)
+    .order("created_at", { ascending: false }).limit(400);
+  if (messageError) throw messageError;
+
+  const items = await Promise.all((conversations || []).map(async (conversation) => {
+    const members = (allMembers || [])
+      .filter((m) => m.conversation_id === conversation.id)
+      .map((m) => profiles.get(m.user_id))
+      .filter(Boolean);
+    const messages = (recentMessages || [])
+      .filter((m) => m.conversation_id === conversation.id);
+    const lastMessage = messages[0] || null;
+    // Exact unread count per conversation (not limited by the preview query).
+    const { count } = await db
+      .from("messages")
+      .select("id", { count: "exact", head: true })
+      .eq("conversation_id", conversation.id)
+      .neq("sender_id", currentUser.id)
+      .gt("created_at", myReadAt.get(conversation.id) || "1970-01-01T00:00:00Z");
+    const unread = count || 0;
+    const others = members.filter((m) => m.id !== currentUser.id);
+    const title = conversation.is_group
+      ? (conversation.name || "Group chat")
+      : (others[0] ? others[0].display_name : "Former member");
+    return { conversation, members, others, lastMessage, unread, title };
+  }));
+  return items.sort((a, b) => {
+    const aTime = a.lastMessage ? a.lastMessage.created_at : a.conversation.created_at;
+    const bTime = b.lastMessage ? b.lastMessage.created_at : b.conversation.created_at;
+    return new Date(bTime) - new Date(aTime);
+  });
+}
+
+async function renderInbox() {
+  viewEl.innerHTML = `<h1>Inbox</h1>${loadingHtml("Loading your chats…")}`;
+  const conversations = await loadConversations();
+  if (currentView !== "inbox") return;
+
+  const rows = conversations.map((item) => {
+    const { conversation, others, lastMessage, unread, title } = item;
+    const preview = lastMessage
+      ? `${lastMessage.sender_id === currentUser.id ? "You: " : ""}${lastMessage.content}`
+      : "No messages yet — say salaam!";
+    const icon = conversation.is_group
+      ? `<span class="group-avatar" aria-hidden="true">👥</span>`
+      : avatarHtml(others[0]);
+    return `<button type="button" class="conversation-row" data-action="open-conversation" data-id="${esc(conversation.id)}">
+      ${icon}
+      <span class="conversation-info">
+        <span class="name">${esc(title)} ${unread ? `<span class="badge">${unread}</span>` : ""}</span>
+        <span class="preview ${unread ? "unread" : ""}">${esc(preview)}</span>
+      </span>
+      <span class="post-meta">${esc(timeAgo(lastMessage ? lastMessage.created_at : conversation.created_at))}</span>
+    </button>`;
+  }).join("");
+
+  viewEl.innerHTML = `<h1>Inbox</h1>
+    <section class="card">
+      <div class="composer-row" style="margin:0 0 10px">
+        <button type="button" class="btn btn-primary" data-action="new-private-chat">✉ New private chat</button>
+        <button type="button" class="btn" data-action="new-group-chat">👥 Create group chat</button>
+      </div>
+      ${conversations.length ? rows
+        : `<div class="empty-state"><span class="big" aria-hidden="true">✉</span>
+             No chats yet. Start a private chat with a friend, or create a group for the whole adda.</div>`}
+    </section>`;
+}
+
+async function peoplePickerList(excludeIds = []) {
+  const { data, error } = await db
+    .from("profiles").select("*").neq("id", currentUser.id)
+    .order("display_name").limit(200);
+  if (error) throw error;
+  return (data || []).filter((p) => !excludeIds.includes(p.id));
+}
+
+async function openNewPrivateChat() {
+  openModal(`<h2>New private chat</h2>${loadingHtml("Loading people…")}`);
+  const people = await peoplePickerList();
+  openModal(`<h2>New private chat</h2>
+    <p class="post-meta">Choose who to message privately.</p>
+    ${people.length ? people.map((p) => `
+      <div class="person-row">
+        ${avatarHtml(p)}
+        <div class="person-info">
+          <div class="name">${esc(p.display_name)}</div>
+          <div class="sub">@${esc(p.username)}</div>
+        </div>
+        <button type="button" class="btn btn-small btn-primary"
+          data-action="message-person" data-id="${esc(p.id)}">Chat</button>
+      </div>`).join("")
+      : `<p>No other members yet. Share the Mamar Tong link so friends can join first.</p>`}
+    <div class="modal-actions">
+      <button type="button" class="btn" data-close-modal-button>Close</button>
+    </div>`);
+}
+
+async function openNewGroupChat() {
+  openModal(`<h2>Create group chat</h2>${loadingHtml("Loading people…")}`);
+  const people = await peoplePickerList();
+  openModal(`<h2>Create group chat</h2>
+    <form id="group-form">
+      <div class="field">
+        <label for="group-name">Group name</label>
+        <input id="group-name" type="text" maxlength="80" required
+          placeholder="e.g. Evening Adda">
+      </div>
+      <div class="field">
+        <label>Add people</label>
+        <div class="checkbox-list">
+          ${people.length ? people.map((p) => `
+            <label>
+              <input type="checkbox" name="group-member" value="${esc(p.id)}">
+              ${avatarHtml(p, "sm")}
+              <span><strong>${esc(p.display_name)}</strong> <span class="post-meta">@${esc(p.username)}</span></span>
+            </label>`).join("")
+            : `<p class="post-meta">No other members yet. Share the link so friends can join first.</p>`}
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close-modal-button>Cancel</button>
+        <button type="submit" class="btn btn-primary" ${people.length ? "" : "disabled"}>Create group</button>
+      </div>
+    </form>`);
+}
+
+async function openAddGroupMember(conversationId, memberIds) {
+  openModal(`<h2>Add people to group</h2>${loadingHtml("Loading people…")}`);
+  const people = await peoplePickerList(memberIds);
+  openModal(`<h2>Add people to group</h2>
+    <p class="post-meta">New members see messages from when they join — not the earlier history.</p>
+    ${people.length ? people.map((p) => `
+      <div class="person-row">
+        ${avatarHtml(p)}
+        <div class="person-info">
+          <div class="name">${esc(p.display_name)}</div>
+          <div class="sub">@${esc(p.username)}</div>
+        </div>
+        <button type="button" class="btn btn-small btn-primary"
+          data-action="add-group-member" data-id="${esc(conversationId)}"
+          data-member="${esc(p.id)}">Add</button>
+      </div>`).join("")
+      : `<p>Everyone on Mamar Tong is already in this group.</p>`}
+    <div class="modal-actions">
+      <button type="button" class="btn" data-close-modal-button>Done</button>
+    </div>`);
+}
+
+function messagesHtml(messages, profiles, isGroup) {
+  if (!messages.length) {
+    return `<div class="empty-state"><span class="big" aria-hidden="true">🍵</span>
+      No messages yet. Pour the first cha — say something!</div>`;
+  }
+  return messages.map((message) => {
+    const mine = message.sender_id === currentUser.id;
+    const sender = profiles.get(message.sender_id);
+    return `<div class="message ${mine ? "mine" : ""}">
+      ${mine ? "" : avatarHtml(sender, "sm")}
+      <div>
+        ${!mine && isGroup ? `<div class="message-sender">${esc(sender ? sender.display_name : "Former member")}</div>` : ""}
+        <div class="message-bubble">${esc(message.content)}</div>
+        <div class="message-time">${esc(timeAgo(message.created_at))}</div>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function loadChatMessages(conversationId, isGroup) {
+  const { data, error } = await db
+    .from("messages").select("*").eq("conversation_id", conversationId)
+    .order("created_at", { ascending: false }).limit(300);
+  if (error) throw error;
+  const messages = [...(data || [])].reverse();
+  const profiles = await fetchProfiles(messages.map((m) => m.sender_id));
+  const box = document.getElementById("chat-messages");
+  if (box && currentView === "chat" && currentParams.id === conversationId) {
+    box.innerHTML = messagesHtml(messages, profiles, isGroup);
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+async function renderChat(params = {}) {
+  const conversationId = params.id;
+  viewEl.innerHTML = loadingHtml("Opening chat…");
+
+  const { data: conversation, error } = await db
+    .from("conversations").select("*").eq("id", conversationId).maybeSingle();
+  if (error) throw error;
+  if (!conversation) {
+    viewEl.innerHTML = `<h1>Inbox</h1>${emptyHtml("🔒", "This chat is not available to you.")}`;
+    return;
+  }
+
+  const { data: memberRows, error: memberError } = await db
+    .from("conversation_members").select("*").eq("conversation_id", conversationId);
+  if (memberError) throw memberError;
+  const memberIds = (memberRows || []).map((m) => m.user_id);
+  const profiles = await fetchProfiles(memberIds);
+  const members = memberIds.map((id) => profiles.get(id)).filter(Boolean);
+  const others = members.filter((m) => m.id !== currentUser.id);
+  const title = conversation.is_group
+    ? (conversation.name || "Group chat")
+    : (others[0] ? others[0].display_name : "Former member");
+
+  if (currentView !== "chat") return;
+  currentChatIsGroup = conversation.is_group;
+  viewEl.innerHTML = `
+    <div class="chat-head">
+      <button type="button" class="btn btn-small" data-nav="inbox">← Inbox</button>
+      ${conversation.is_group
+        ? `<span class="group-avatar" aria-hidden="true">👥</span>`
+        : avatarHtml(others[0])}
+      <h1>${esc(title)}</h1>
+      ${conversation.is_group
+        ? `<button type="button" class="btn btn-small" data-action="open-add-member"
+             data-id="${esc(conversation.id)}" data-members="${esc(memberIds.join(","))}">Add people</button>`
+        : ""}
+      <button type="button" class="btn btn-small btn-ghost" data-action="leave-conversation"
+        data-id="${esc(conversation.id)}" data-group="${conversation.is_group ? "1" : ""}">Leave</button>
+      <div class="chat-members">
+        ${conversation.is_group
+          ? `${members.length} members: ${esc(members.map((m) => m.display_name).join(", "))}`
+          : `Private chat${others[0] ? ` with @${esc(others[0].username)}` : ""}`}
+      </div>
+    </div>
+    <section class="card">
+      <div class="chat-messages" id="chat-messages">${loadingHtml("Loading messages…")}</div>
+      <form class="chat-form" id="chat-form" data-conversation="${esc(conversation.id)}">
+        <label class="visually-hidden" for="chat-input">Write a message</label>
+        <input id="chat-input" type="text" maxlength="4000" autocomplete="off"
+          placeholder="Write a message…" enterkeyhint="send">
+        <button type="submit" class="btn btn-primary">Send</button>
+      </form>
+    </section>`;
+
+  await loadChatMessages(conversation.id, conversation.is_group);
+  await db.rpc("mark_conversation_read", { conv_id: conversation.id });
+  refreshBadges();
+
+  clearInterval(chatPollTimer);
+  chatPollTimer = setInterval(() => {
+    if (currentView === "chat" && currentParams.id === conversation.id) {
+      loadChatMessages(conversation.id, conversation.is_group).catch(() => {});
+    }
+  }, 6000);
+}
+
+/* ---------------- Auth screens ---------------- */
+
+function authHeroHtml() {
+  return `<div class="auth-hero">
+    <img src="assets/logo.svg" alt="Mamar Tong logo — a glass of cha under a tea-stall awning">
+    <h1>Mamar <span>Tong</span></h1>
+    <p>Cha gorom, adda jomuk. Your people, your posts, your inbox.</p>
+  </div>`;
+}
+
+function renderAuth(mode = "login", error = "", ok = "") {
+  appEl.hidden = true;
+  authEl.hidden = false;
+  const disabled = CONFIGURED ? "" : "disabled";
+  const notice = SECRET_KEY_PASTED
+    ? `<div class="form-error"><strong>Owner warning:</strong> the key in
+        <code>js/config.js</code> looks like the Supabase <em>service_role / secret</em>
+        key. Mamar Tong refuses to run with it, because it bypasses all security
+        rules. Replace it with the <em>anon / publishable</em> key — and if the
+        secret key was ever published or committed, rotate it in Supabase
+        immediately (deleting the commit is not enough).</div>`
+    : CONFIGURED ? "" : `<div class="form-error">
+      This website is not connected to its database yet, so sign-up is paused.
+      The owner needs to finish the Supabase steps in README.md first.</div>`;
+
+  const loginForm = `
+    <form id="login-form">
+      <div class="field">
+        <label for="login-email">Email</label>
+        <input id="login-email" type="email" autocomplete="email" required ${disabled}>
+      </div>
+      <div class="field">
+        <label for="login-password">Password</label>
+        <input id="login-password" type="password" autocomplete="current-password" required ${disabled}>
+      </div>
+      <button type="submit" class="btn btn-primary btn-block" ${disabled}>Log in</button>
+      <p style="text-align:center;margin:12px 0 0">
+        <button type="button" class="btn btn-ghost btn-small"
+          data-action="forgot-password" ${disabled}>Forgot your password?</button>
+      </p>
+    </form>`;
+
+  const signupForm = `
+    <form id="signup-form">
+      <div class="field">
+        <label for="signup-name">Your name</label>
+        <input id="signup-name" type="text" maxlength="80" autocomplete="name" required ${disabled}>
+      </div>
+      <div class="field">
+        <label for="signup-username">Username</label>
+        <input id="signup-username" type="text" maxlength="30" autocomplete="username"
+          pattern="[a-z0-9_]{3,30}" required ${disabled}>
+        <div class="hint">Lowercase letters, numbers and underscores. This becomes your @username.</div>
+      </div>
+      <div class="field">
+        <label for="signup-email">Email</label>
+        <input id="signup-email" type="email" autocomplete="email" required ${disabled}>
+      </div>
+      <div class="field">
+        <label for="signup-password">Password</label>
+        <input id="signup-password" type="password" autocomplete="new-password"
+          minlength="8" required ${disabled}>
+        <div class="hint">At least 8 characters. This is your Mamar Tong account password.</div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-block" ${disabled}>Create my account</button>
+    </form>`;
+
+  authEl.innerHTML = `<section class="auth-card">
+    ${authHeroHtml()}
+    ${notice}
+    ${error ? `<div class="form-error">${esc(error)}</div>` : ""}
+    ${ok ? `<div class="form-ok">${esc(ok)}</div>` : ""}
+    <div class="auth-tabs" role="tablist">
+      <button type="button" data-auth-mode="login" class="${mode === "login" ? "active" : ""}">Log in</button>
+      <button type="button" data-auth-mode="signup" class="${mode === "signup" ? "active" : ""}">Sign up</button>
+    </div>
+    ${mode === "login" ? loginForm : signupForm}
+  </section>`;
+}
+
+function renderSetupProfile(error = "") {
+  appEl.hidden = true;
+  authEl.hidden = false;
+  authEl.innerHTML = `<section class="auth-card">
+    ${authHeroHtml()}
+    <h2 style="text-align:center">Finish your profile</h2>
+    <p class="post-meta" style="text-align:center">
+      One last step — choose how you appear on Mamar Tong.</p>
+    ${error ? `<div class="form-error">${esc(error)}</div>` : ""}
+    <form id="setup-profile-form">
+      <div class="field">
+        <label for="setup-name">Your name</label>
+        <input id="setup-name" type="text" maxlength="80" required>
+      </div>
+      <div class="field">
+        <label for="setup-username">Username</label>
+        <input id="setup-username" type="text" maxlength="30"
+          pattern="[a-z0-9_]{3,30}" required>
+        <div class="hint">Lowercase letters, numbers and underscores, 3–30 characters.</div>
+      </div>
+      <div class="field">
+        <label for="setup-hometown">Hometown (optional)</label>
+        <input id="setup-hometown" type="text" maxlength="80">
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Start using Mamar Tong</button>
+    </form>
+    <p style="text-align:center"><button type="button" class="btn btn-ghost" data-action="logout">Log out</button></p>
+  </section>`;
+}
+
+function renderResetPassword(error = "") {
+  appEl.hidden = true;
+  authEl.hidden = false;
+  authEl.innerHTML = `<section class="auth-card">
+    ${authHeroHtml()}
+    <h2 style="text-align:center">Choose a new password</h2>
+    ${error ? `<div class="form-error">${esc(error)}</div>` : ""}
+    <form id="reset-password-form">
+      <div class="field">
+        <label for="reset-password">New password</label>
+        <input id="reset-password" type="password" autocomplete="new-password"
+          minlength="8" required>
+        <div class="hint">At least 8 characters.</div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Save new password</button>
+    </form>
+  </section>`;
+}
+
+/* ---------------- Navigation, badges, realtime ---------------- */
+
+const RENDERERS = {
+  home: renderHome,
+  friends: renderFriends,
+  search: renderSearch,
+  inbox: renderInbox,
+  chat: renderChat,
+  notifications: renderNotifications,
+  profile: renderProfile,
+  "edit-profile": async () => renderEditProfile(),
+  post: (params) => renderSinglePost(params.id),
+};
+
+async function navigate(viewName, params = {}) {
+  if (!currentProfile) return;
+  currentView = viewName;
+  currentParams = params;
+  if (viewName !== "chat") {
+    clearInterval(chatPollTimer);
+    chatPollTimer = null;
+  }
+  document.querySelectorAll("[data-nav]").forEach((el) => {
+    const target = el.dataset.nav;
+    const active =
+      target === viewName ||
+      (target === "inbox" && viewName === "chat") ||
+      (target === "profile" && viewName === "edit-profile");
+    el.classList.toggle("active", active);
+  });
+  try {
+    await RENDERERS[viewName](params);
+  } catch (error) {
+    console.error(error);
+    viewEl.innerHTML = `<h1>Something went wrong</h1>
+      ${emptyHtml("⚠️", friendlyError(error))}
+      <p style="text-align:center">
+        <button type="button" class="btn btn-primary" data-action="retry-view">Try again</button>
+      </p>`;
+  }
+  refreshBadges();
+}
+
+function setBadge(id, count) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.hidden = !count;
+  el.textContent = count > 99 ? "99+" : String(count);
+}
+
+async function refreshBadges() {
+  if (!db || !currentUser || !currentProfile) return;
+  try {
+    const { count } = await db
+      .from("notifications")
+      .select("id", { count: "exact", head: true })
+      .eq("is_read", false);
+    setBadge("notifications-badge", count || 0);
+
+    const conversations = await loadConversations();
+    const unread = conversations.reduce((sum, c) => sum + c.unread, 0);
+    setBadge("inbox-badge", unread);
+    setBadge("inbox-badge-mobile", unread);
+  } catch (error) {
+    console.warn("Badge refresh failed", error);
+  }
+}
+
+function subscribeRealtime() {
+  if (realtimeChannel) {
+    db.removeChannel(realtimeChannel);
+    realtimeChannel = null;
+  }
+  realtimeChannel = db
+    .channel("mamar-tong-live")
+    .on("postgres_changes",
+      { event: "INSERT", schema: "public", table: "messages" },
+      (payload) => {
+        refreshBadges();
+        if (currentView === "chat" && payload.new.conversation_id === currentParams.id) {
+          loadChatMessages(currentParams.id, currentChatIsGroup).catch(() => {});
+          db.rpc("mark_conversation_read", { conv_id: currentParams.id })
+            .then(() => refreshBadges());
+        } else if (currentView === "inbox") {
+          navigate("inbox");
+        }
+      })
+    .on("postgres_changes",
+      { event: "INSERT", schema: "public", table: "notifications" },
+      () => {
+        refreshBadges();
+        if (currentView === "notifications") navigate("notifications");
+      })
+    .on("postgres_changes",
+      { event: "INSERT", schema: "public", table: "posts" },
+      (payload) => {
+        if (currentView === "home" && payload.new.author_id !== currentUser.id) {
+          toast("A new post just landed in your feed. Refresh Home to see it.");
+        }
+      })
+    .subscribe();
+}
+
+/* ---------------- Session handling ---------------- */
+
+async function handleSession(session) {
+  if (!session || !session.user) {
+    currentUser = null;
+    currentProfile = null;
+    if (realtimeChannel && db) {
+      db.removeChannel(realtimeChannel);
+      realtimeChannel = null;
+    }
+    renderAuth("login");
+    return;
+  }
+
+  const isNewUser = !currentUser || currentUser.id !== session.user.id;
+  currentUser = session.user;
+
+  if (passwordRecovery) {
+    renderResetPassword();
+    return;
+  }
+
+  const { data: profile, error } = await db
+    .from("profiles").select("*").eq("id", currentUser.id).maybeSingle();
+  if (error) {
+    renderAuth("login", friendlyError(error));
+    return;
+  }
+  if (!profile) {
+    currentProfile = null;
+    renderSetupProfile();
+    return;
+  }
+
+  currentProfile = profile;
+  profileCache.set(profile.id, profile);
+  authEl.hidden = true;
+  appEl.hidden = false;
+  document.getElementById("topbar-profile").innerHTML = avatarHtml(profile);
+  subscribeRealtime();
+  if (isNewUser) {
+    await navigate("home");
+  }
+  refreshBadges();
+}
+
+async function init() {
+  if (window.location.hash.includes("type=recovery")) {
+    passwordRecovery = true;
+  }
+  if (!CONFIGURED) {
+    const banner = document.getElementById("setup-banner");
+    banner.hidden = false;
+    if (SECRET_KEY_PASTED) {
+      banner.innerHTML = "<strong>Owner warning:</strong> js/config.js contains what " +
+        "looks like the Supabase service_role / secret key. Replace it with the " +
+        "anon / publishable key, and rotate the secret key in Supabase if it was " +
+        "ever published.";
+    }
+    renderAuth("signup");
+    return;
+  }
+  if (!window.supabase || !window.supabase.createClient) {
+    document.getElementById("setup-banner").hidden = false;
+    renderAuth("login",
+      "The Supabase library could not load. Check your internet connection and refresh.");
+    return;
+  }
+  db = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY);
+  const { data } = await db.auth.getSession();
+  await handleSession(data.session);
+  db.auth.onAuthStateChange((event, session) => {
+    if (event === "PASSWORD_RECOVERY") passwordRecovery = true;
+    // Defer: calling Supabase APIs directly inside this callback can deadlock.
+    setTimeout(() => { handleSession(session).catch(console.error); }, 0);
+  });
+}
+
+/* ---------------- Comments & sharing ---------------- */
+
+async function loadComments(postId) {
+  const box = document.getElementById(`comments-${postId}`);
+  if (!box) return;
+  box.innerHTML = loadingHtml("Loading comments…");
+  const { data, error } = await db
+    .from("comments").select("*").eq("post_id", postId)
+    .order("created_at", { ascending: true }).limit(200);
+  if (error) throw error;
+  const profiles = await fetchProfiles((data || []).map((c) => c.author_id));
+  box.innerHTML = `
+    ${(data || []).map((comment) => {
+      const author = profiles.get(comment.author_id);
+      return `<div class="comment">
+        ${avatarHtml(author, "sm")}
+        <div class="comment-body">
+          <strong>${esc(author ? author.display_name : "Former member")}</strong>
+          <span class="post-meta">@${esc(author ? author.username : "unknown")} · ${esc(timeAgo(comment.created_at))}</span>
+          <div>${esc(comment.content)}</div>
+        </div>
+        ${comment.author_id === currentUser.id
+          ? `<button type="button" class="btn btn-small btn-ghost" data-action="delete-comment"
+               data-id="${esc(comment.id)}" data-post="${esc(postId)}">Delete</button>`
+          : ""}
+      </div>`;
+    }).join("") || `<p class="post-meta">No comments yet. Be the first.</p>`}
+    <form class="comment-form" data-post="${esc(postId)}">
+      <label class="visually-hidden" for="comment-input-${esc(postId)}">Write a comment</label>
+      <input id="comment-input-${esc(postId)}" type="text" maxlength="2000"
+        placeholder="Write a comment…" autocomplete="off" enterkeyhint="send">
+      <button type="submit" class="btn btn-small btn-primary">Comment</button>
+    </form>`;
+}
+
+function openShareModal(postId, originalVisibility) {
+  const friendsOnly = originalVisibility === "friends";
+  openModal(`<h2>Share this post</h2>
+    <form id="share-form" data-post="${esc(postId)}">
+      <div class="field">
+        <label for="share-caption">Add your words (optional)</label>
+        <textarea id="share-caption" maxlength="5000" rows="3"
+          placeholder="Say something about this post…"></textarea>
+      </div>
+      <div class="field">
+        <label for="share-visibility">Who can see your share?</label>
+        <select id="share-visibility">
+          ${friendsOnly ? "" : `<option value="everyone">🌍 Everyone on Mamar Tong</option>`}
+          <option value="friends" ${friendsOnly ? "selected" : ""}>👥 Friends only</option>
+        </select>
+        ${friendsOnly
+          ? `<div class="hint">The original post is friends-only, so your share stays friends-only too.</div>`
+          : ""}
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close-modal-button>Cancel</button>
+        <button type="submit" class="btn btn-primary">Share</button>
+      </div>
+    </form>`);
+}
+
+/* ---------------- Click actions ---------------- */
+
+document.addEventListener("click", async (event) => {
+  const closeBtn = event.target.closest("[data-close-modal-button]");
+  if (closeBtn) { closeModal(); return; }
+  if (event.target.classList && event.target.classList.contains("modal-backdrop")) {
+    closeModal();
+    return;
+  }
+
+  const authModeBtn = event.target.closest("[data-auth-mode]");
+  if (authModeBtn) { renderAuth(authModeBtn.dataset.authMode); return; }
+
+  const navBtn = event.target.closest("[data-nav]");
+  if (navBtn && currentProfile) {
+    navigate(navBtn.dataset.nav);
+    return;
+  }
+
+  const btn = event.target.closest("[data-action]");
+  if (!btn) return;
+  const action = btn.dataset.action;
+  const id = btn.dataset.id;
+
+  try {
+    switch (action) {
+      case "forgot-password": {
+        const emailInput = document.getElementById("login-email");
+        const email = emailInput ? emailInput.value.trim() : "";
+        if (!email) {
+          toast("Type your email above first, then tap Forgot your password.", true);
+          if (emailInput) emailInput.focus();
+          break;
+        }
+        const { error } = await db.auth.resetPasswordForEmail(email, {
+          redirectTo: window.location.origin + window.location.pathname,
+        });
+        if (error) throw error;
+        toast("Password reset email sent. Check your inbox.");
+        break;
+      }
+
+      case "logout":
+        await db.auth.signOut();
+        break;
+
+      case "retry-view":
+        navigate(currentView, currentParams);
+        break;
+
+      case "open-profile":
+        navigate("profile", { id });
+        break;
+
+      case "edit-profile":
+        navigate("edit-profile");
+        break;
+
+      case "add-friend": {
+        const { error } = await db.from("friendships").insert({
+          requester_id: currentUser.id, addressee_id: id, status: "pending",
+        });
+        if (error) throw error;
+        toast("Friend request sent.");
+        navigate(currentView, currentParams);
+        break;
+      }
+
+      case "accept-friend": {
+        const { error } = await db.rpc("accept_friend_request", { from_user_id: id });
+        if (error) throw error;
+        toast("You are now friends. 🎉");
+        navigate(currentView, currentParams);
+        break;
+      }
+
+      case "decline-friend": {
+        const { error } = await db.from("friendships").delete()
+          .eq("requester_id", id).eq("addressee_id", currentUser.id);
+        if (error) throw error;
+        navigate(currentView, currentParams);
+        break;
+      }
+
+      case "cancel-request": {
+        const { error } = await db.from("friendships").delete()
+          .eq("requester_id", currentUser.id).eq("addressee_id", id);
+        if (error) throw error;
+        navigate(currentView, currentParams);
+        break;
+      }
+
+      case "unfriend": {
+        const person = await fetchProfile(id);
+        const ok = await confirmModal(
+          "Unfriend?",
+          `Remove ${person ? person.display_name : "this person"} from your friends?`,
+          "Unfriend"
+        );
+        if (!ok) break;
+        const { error } = await db.from("friendships").delete()
+          .or(`and(requester_id.eq.${currentUser.id},addressee_id.eq.${id}),and(requester_id.eq.${id},addressee_id.eq.${currentUser.id})`);
+        if (error) throw error;
+        toast("Removed from your friends.");
+        navigate(currentView, currentParams);
+        break;
+      }
+
+      case "message-person": {
+        closeModal();
+        const { data: conversationId, error } = await db.rpc(
+          "create_private_conversation", { other_user_id: id });
+        if (error) throw error;
+        navigate("chat", { id: conversationId });
+        break;
+      }
+
+      case "react": {
+        const reaction = btn.dataset.reaction;
+        const wasActive = btn.classList.contains("active");
+        if (wasActive) {
+          const { error } = await db.from("reactions").delete()
+            .eq("post_id", id).eq("user_id", currentUser.id);
+          if (error) throw error;
+        } else {
+          const { error } = await db.from("reactions").upsert(
+            { post_id: id, user_id: currentUser.id, reaction },
+            { onConflict: "post_id,user_id" });
+          if (error) throw error;
+        }
+        navigate(currentView, currentParams);
+        break;
+      }
+
+      case "toggle-comments": {
+        const box = document.getElementById(`comments-${id}`);
+        if (!box) break;
+        box.hidden = !box.hidden;
+        if (!box.hidden) await loadComments(id);
+        break;
+      }
+
+      case "delete-comment": {
+        const { error } = await db.from("comments").delete().eq("id", id);
+        if (error) throw error;
+        await loadComments(btn.dataset.post);
+        break;
+      }
+
+      case "share-post":
+        openShareModal(id, btn.dataset.visibility);
+        break;
+
+      case "delete-post": {
+        const ok = await confirmModal("Delete post?",
+          "This post, its comments and reactions will be deleted.", "Delete");
+        if (!ok) break;
+        const { error } = await db.from("posts").delete().eq("id", id);
+        if (error) throw error;
+        toast("Post deleted.");
+        navigate(currentView, currentParams);
+        break;
+      }
+
+      case "new-private-chat":
+        await openNewPrivateChat();
+        break;
+
+      case "new-group-chat":
+        await openNewGroupChat();
+        break;
+
+      case "open-conversation":
+        navigate("chat", { id });
+        break;
+
+      case "open-add-member":
+        await openAddGroupMember(id, (btn.dataset.members || "").split(",").filter(Boolean));
+        break;
+
+      case "add-group-member": {
+        const { error } = await db.rpc("add_group_member", {
+          conv_id: id, new_member_id: btn.dataset.member,
+        });
+        if (error) throw error;
+        toast("Added to the group.");
+        closeModal();
+        navigate("chat", { id });
+        break;
+      }
+
+      case "leave-conversation": {
+        const isGroup = btn.dataset.group === "1";
+        const ok = await confirmModal(
+          isGroup ? "Leave group?" : "Leave chat?",
+          isGroup
+            ? "You will stop receiving messages from this group."
+            : "This chat will disappear from your inbox. The other person keeps their copy.",
+          "Leave"
+        );
+        if (!ok) break;
+        const { error } = await db.rpc("leave_conversation", { conv_id: id });
+        if (error) throw error;
+        toast("You left the conversation.");
+        navigate("inbox");
+        break;
+      }
+
+      case "mark-all-notifications": {
+        const { error } = await db.rpc("mark_all_notifications_read");
+        if (error) throw error;
+        navigate("notifications");
+        break;
+      }
+
+      case "open-notification": {
+        await db.rpc("mark_notification_read", { notification_id: id });
+        const type = btn.dataset.type;
+        if (type === "message" && btn.dataset.conversation) {
+          navigate("chat", { id: btn.dataset.conversation });
+        } else if ((type === "comment" || type === "reaction") && btn.dataset.post) {
+          navigate("post", { id: btn.dataset.post });
+        } else if (type === "friend_request") {
+          navigate("friends");
+        } else if (btn.dataset.actor) {
+          navigate("profile", { id: btn.dataset.actor });
+        } else {
+          navigate("notifications");
+        }
+        break;
+      }
+
+      case "pick-color": {
+        const field = btn.dataset.field;
+        const color = btn.dataset.color;
+        document.getElementById(`edit-${field}-color`).value = color;
+        document.getElementById(`${field}-color-name`).textContent = btn.dataset.colorName;
+        btn.closest(".color-swatches").querySelectorAll(".swatch").forEach((s) => {
+          const selected = s === btn;
+          s.classList.toggle("selected", selected);
+          s.setAttribute("aria-checked", String(selected));
+        });
+        if (field === "cover") {
+          document.getElementById("cover-preview").style.background = color;
+        } else {
+          const previewProfile = { ...currentProfile, avatar_color: color };
+          document.getElementById("avatar-preview").innerHTML =
+            avatarHtml(previewProfile, "lg");
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+  } catch (error) {
+    console.error(error);
+    toast(friendlyError(error), true);
+  }
+});
+
+document.getElementById("logout-button").addEventListener("click", async () => {
+  if (db) await db.auth.signOut();
+});
+
+document.getElementById("header-search").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const q = document.getElementById("header-search-input").value.trim();
+  navigate("search", { q });
+});
+
+/* ---------------- Form submissions ---------------- */
+
+document.addEventListener("submit", async (event) => {
+  const form = event.target;
+  const submitBtn = form.querySelector('button[type="submit"]');
+  const setBusy = (busy) => { if (submitBtn) submitBtn.disabled = busy; };
+
+  try {
+    if (form.id === "login-form") {
+      event.preventDefault();
+      setBusy(true);
+      const email = document.getElementById("login-email").value.trim();
+      const password = document.getElementById("login-password").value;
+      const { error } = await db.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      // handleSession runs via onAuthStateChange.
+    }
+
+    else if (form.id === "signup-form") {
+      event.preventDefault();
+      setBusy(true);
+      const displayName = document.getElementById("signup-name").value.trim();
+      const username = document.getElementById("signup-username").value.trim().toLowerCase();
+      const email = document.getElementById("signup-email").value.trim();
+      const password = document.getElementById("signup-password").value;
+
+      const { data: available, error: checkError } = await db.rpc(
+        "username_available", { candidate: username });
+      if (checkError) throw checkError;
+      if (!available) {
+        renderAuth("signup", "That username is already taken. Try another one.");
+        return;
+      }
+
+      const { data, error } = await db.auth.signUp({
+        email,
+        password,
+        options: { data: { display_name: displayName, username } },
+      });
+      if (error) throw error;
+      if (!data.session) {
+        renderAuth("login", "",
+          "Account created! Check your email and tap the confirmation link, then log in here.");
+      }
+      // If a session came back, handleSession takes over.
+    }
+
+    else if (form.id === "reset-password-form") {
+      event.preventDefault();
+      setBusy(true);
+      const password = document.getElementById("reset-password").value;
+      const { error } = await db.auth.updateUser({ password });
+      if (error) throw error;
+      passwordRecovery = false;
+      toast("Password updated. Welcome back! 🍵");
+      const { data } = await db.auth.getSession();
+      await handleSession(data.session);
+    }
+
+    else if (form.id === "setup-profile-form") {
+      event.preventDefault();
+      setBusy(true);
+      const displayName = document.getElementById("setup-name").value.trim();
+      const username = document.getElementById("setup-username").value.trim().toLowerCase();
+      const hometown = document.getElementById("setup-hometown").value.trim();
+      const { data: available, error: checkError } = await db.rpc(
+        "username_available", { candidate: username });
+      if (checkError) throw checkError;
+      if (!available) {
+        renderSetupProfile("That username is already taken. Try another one.");
+        return;
+      }
+      const { error } = await db.from("profiles").insert({
+        id: currentUser.id,
+        username,
+        display_name: displayName,
+        hometown,
+      });
+      if (error) throw error;
+      const { data } = await db.auth.getSession();
+      await handleSession(data.session);
+    }
+
+    else if (form.id === "composer-form") {
+      event.preventDefault();
+      const content = document.getElementById("composer-text").value.trim();
+      const visibility = document.getElementById("composer-visibility").value;
+      if (!content) { toast("Write something first.", true); return; }
+      setBusy(true);
+      const { error } = await db.from("posts").insert({
+        author_id: currentUser.id, content, visibility,
+      });
+      if (error) throw error;
+      toast("Posted. 🍵");
+      navigate("home");
+    }
+
+    else if (form.classList.contains("comment-form")) {
+      event.preventDefault();
+      const postId = form.dataset.post;
+      const input = form.querySelector("input");
+      const content = input.value.trim();
+      if (!content) return;
+      setBusy(true);
+      const { error } = await db.from("comments").insert({
+        post_id: postId, author_id: currentUser.id, content,
+      });
+      if (error) throw error;
+      await loadComments(postId);
+    }
+
+    else if (form.id === "share-form") {
+      event.preventDefault();
+      setBusy(true);
+      const content = document.getElementById("share-caption").value.trim();
+      const visibility = document.getElementById("share-visibility").value;
+      const { error } = await db.from("posts").insert({
+        author_id: currentUser.id,
+        content,
+        visibility,
+        shared_post_id: form.dataset.post,
+      });
+      if (error) throw error;
+      closeModal();
+      toast("Shared to your feed.");
+      navigate("home");
+    }
+
+    else if (form.id === "search-form") {
+      event.preventDefault();
+      const q = document.getElementById("search-input").value.trim();
+      navigate("search", { q });
+    }
+
+    else if (form.id === "group-form") {
+      event.preventDefault();
+      setBusy(true);
+      const name = document.getElementById("group-name").value.trim();
+      const memberIds = [...form.querySelectorAll('input[name="group-member"]:checked')]
+        .map((input) => input.value);
+      if (!memberIds.length) {
+        toast("Add at least one person to the group.", true);
+        setBusy(false);
+        return;
+      }
+      const { data: conversationId, error } = await db.rpc("create_group_conversation", {
+        group_name: name, member_ids: memberIds,
+      });
+      if (error) throw error;
+      closeModal();
+      toast("Group created. 🎉");
+      navigate("chat", { id: conversationId });
+    }
+
+    else if (form.id === "chat-form") {
+      event.preventDefault();
+      const input = document.getElementById("chat-input");
+      const content = input.value.trim();
+      if (!content) return;
+      setBusy(true);
+      const { error } = await db.from("messages").insert({
+        conversation_id: form.dataset.conversation,
+        sender_id: currentUser.id,
+        content,
+      });
+      if (error) throw error;
+      input.value = "";
+      setBusy(false);
+      input.focus();
+      await loadChatMessages(form.dataset.conversation, currentChatIsGroup);
+      await db.rpc("mark_conversation_read", { conv_id: form.dataset.conversation });
+    }
+
+    else if (form.id === "edit-profile-form") {
+      event.preventDefault();
+      setBusy(true);
+      const username = document.getElementById("edit-username").value.trim().toLowerCase();
+      if (username !== currentProfile.username) {
+        const { data: available, error: checkError } = await db.rpc(
+          "username_available", { candidate: username });
+        if (checkError) throw checkError;
+        if (!available) {
+          toast("That username is already taken. Try another one.", true);
+          setBusy(false);
+          return;
+        }
+      }
+      const updates = {
+        display_name: document.getElementById("edit-name").value.trim(),
+        username,
+        bio: document.getElementById("edit-bio").value.trim(),
+        hometown: document.getElementById("edit-hometown").value.trim(),
+        avatar_color: document.getElementById("edit-avatar-color").value,
+        cover_color: document.getElementById("edit-cover-color").value,
+      };
+      const { data, error } = await db.from("profiles")
+        .update(updates).eq("id", currentUser.id).select().single();
+      if (error) throw error;
+      currentProfile = data;
+      profileCache.set(data.id, data);
+      document.getElementById("topbar-profile").innerHTML = avatarHtml(data);
+      toast("Profile saved.");
+      navigate("profile");
+    }
+  } catch (error) {
+    console.error(error);
+    setBusy(false);
+    if (form.id === "login-form") {
+      renderAuth("login", friendlyError(error));
+    } else if (form.id === "signup-form") {
+      renderAuth("signup", friendlyError(error));
+    } else if (form.id === "setup-profile-form") {
+      renderSetupProfile(friendlyError(error));
+    } else if (form.id === "reset-password-form") {
+      renderResetPassword(friendlyError(error));
+    } else {
+      toast(friendlyError(error), true);
+    }
+  }
+});
+
+/* ---------------- Go ---------------- */
+
+init().catch((error) => {
+  console.error(error);
+  renderAuth("login", friendlyError(error));
+});

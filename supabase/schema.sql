@@ -1,0 +1,1034 @@
+-- ============================================================================
+-- Mamar Tong — Supabase database schema
+-- ============================================================================
+-- Run this whole file once in your Supabase project:
+--   Supabase dashboard -> SQL Editor -> New query -> paste -> Run.
+--
+-- Security model:
+--   * The website only ever uses the public "anon / publishable" key.
+--   * Every table has Row Level Security (RLS) turned ON.
+--   * Anonymous (logged-out) visitors cannot read any table.
+--   * Friends-only posts are readable only by their author and accepted
+--     friends of the author.
+--   * Private and group messages are readable only by members of that
+--     conversation.
+--   * Sensitive state changes (accepting a friend request, creating a
+--     conversation, adding/leaving group members, marking things read) go
+--     through small SECURITY DEFINER functions that check auth.uid() first,
+--     instead of loose UPDATE/INSERT policies.
+--   * NEVER put the service-role key in the website. It bypasses RLS.
+-- ============================================================================
+
+-- gen_random_uuid() is built into Postgres 13+, so no extension is needed.
+
+-- ----------------------------------------------------------------------------
+-- Tables
+-- ----------------------------------------------------------------------------
+
+create table if not exists public.profiles (
+  id           uuid primary key references auth.users (id) on delete cascade,
+  username     text not null unique
+               check (username ~ '^[a-z0-9_]{3,30}$'),
+  display_name text not null check (char_length(trim(display_name)) between 1 and 80),
+  bio          text not null default '' check (char_length(bio) <= 300),
+  hometown     text not null default '' check (char_length(hometown) <= 80),
+  avatar_color text not null default '#0e7a4f'
+               check (avatar_color ~ '^#[0-9a-fA-F]{6}$'),
+  cover_color  text not null default '#f2a541'
+               check (cover_color ~ '^#[0-9a-fA-F]{6}$'),
+  created_at   timestamptz not null default now()
+);
+
+create table if not exists public.friendships (
+  requester_id uuid not null references public.profiles (id) on delete cascade,
+  addressee_id uuid not null references public.profiles (id) on delete cascade,
+  status       text not null default 'pending'
+               check (status in ('pending', 'accepted')),
+  created_at   timestamptz not null default now(),
+  primary key (requester_id, addressee_id),
+  check (requester_id <> addressee_id)
+);
+
+-- One row per pair of people, whichever direction the request was sent.
+create unique index if not exists friendships_pair_unique
+  on public.friendships (
+    least(requester_id, addressee_id),
+    greatest(requester_id, addressee_id)
+  );
+
+create table if not exists public.posts (
+  id             uuid primary key default gen_random_uuid(),
+  author_id      uuid not null references public.profiles (id) on delete cascade,
+  content        text not null default '' check (char_length(content) <= 5000),
+  visibility     text not null default 'everyone'
+                 check (visibility in ('everyone', 'friends')),
+  shared_post_id uuid references public.posts (id) on delete set null,
+  created_at     timestamptz not null default now(),
+  check (char_length(trim(content)) > 0 or shared_post_id is not null)
+);
+
+create index if not exists posts_created_at_idx on public.posts (created_at desc);
+create index if not exists posts_author_idx on public.posts (author_id, created_at desc);
+
+create table if not exists public.reactions (
+  post_id    uuid not null references public.posts (id) on delete cascade,
+  user_id    uuid not null references public.profiles (id) on delete cascade,
+  reaction   text not null check (reaction in ('like', 'love', 'haha')),
+  created_at timestamptz not null default now(),
+  primary key (post_id, user_id)
+);
+
+create table if not exists public.comments (
+  id         uuid primary key default gen_random_uuid(),
+  post_id    uuid not null references public.posts (id) on delete cascade,
+  author_id  uuid not null references public.profiles (id) on delete cascade,
+  content    text not null check (char_length(trim(content)) between 1 and 2000),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists comments_post_idx on public.comments (post_id, created_at);
+
+create table if not exists public.conversations (
+  id         uuid primary key default gen_random_uuid(),
+  is_group   boolean not null default false,
+  name       text check (name is null or char_length(trim(name)) between 1 and 80),
+  created_by uuid references public.profiles (id) on delete set null,
+  created_at timestamptz not null default now(),
+  check ((is_group and name is not null) or (not is_group))
+);
+
+create table if not exists public.conversation_members (
+  conversation_id uuid not null references public.conversations (id) on delete cascade,
+  user_id         uuid not null references public.profiles (id) on delete cascade,
+  joined_at       timestamptz not null default now(),
+  last_read_at    timestamptz not null default now(),
+  primary key (conversation_id, user_id)
+);
+
+create index if not exists conversation_members_user_idx
+  on public.conversation_members (user_id);
+
+create table if not exists public.messages (
+  id              uuid primary key default gen_random_uuid(),
+  conversation_id uuid not null references public.conversations (id) on delete cascade,
+  sender_id       uuid not null references public.profiles (id) on delete cascade,
+  content         text not null check (char_length(trim(content)) between 1 and 4000),
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists messages_conversation_idx
+  on public.messages (conversation_id, created_at);
+
+create table if not exists public.notifications (
+  id              uuid primary key default gen_random_uuid(),
+  user_id         uuid not null references public.profiles (id) on delete cascade,
+  actor_id        uuid references public.profiles (id) on delete cascade,
+  type            text not null check (type in (
+                    'friend_request', 'friend_accepted',
+                    'comment', 'reaction', 'message'
+                  )),
+  post_id         uuid references public.posts (id) on delete cascade,
+  conversation_id uuid references public.conversations (id) on delete cascade,
+  is_read         boolean not null default false,
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists notifications_user_idx
+  on public.notifications (user_id, created_at desc);
+
+-- ----------------------------------------------------------------------------
+-- Helper functions (SECURITY DEFINER so policies can check membership /
+-- friendship without infinite RLS recursion on the same tables).
+-- Each one only ever answers about the currently signed-in user.
+-- ----------------------------------------------------------------------------
+
+create or replace function public.is_friend(other_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.friendships f
+    where f.status = 'accepted'
+      and (
+        (f.requester_id = auth.uid() and f.addressee_id = other_id)
+        or (f.requester_id = other_id and f.addressee_id = auth.uid())
+      )
+  );
+$$;
+
+create or replace function public.is_conversation_member(conv_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.conversation_members m
+    where m.conversation_id = conv_id
+      and m.user_id = auth.uid()
+  );
+$$;
+
+-- A member can read messages sent at/after they joined. Someone added to a
+-- group later does not get the earlier history, and rejoining after
+-- leaving does not reveal what was said while they were away.
+create or replace function public.can_read_message(
+  conv_id uuid,
+  message_created_at timestamptz
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.conversation_members m
+    where m.conversation_id = conv_id
+      and m.user_id = auth.uid()
+      and m.joined_at <= message_created_at
+  );
+$$;
+
+-- Lets the signup form check a username before an account exists.
+-- Returns only true/false; it never exposes profile data.
+create or replace function public.username_available(candidate text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select candidate ~ '^[a-z0-9_]{3,30}$'
+     and not exists (
+       select 1 from public.profiles p where p.username = lower(trim(candidate))
+     );
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Profile creation on signup.
+-- The website sends display_name + username in the signup metadata.
+-- If the username was taken in the meantime we skip profile creation and the
+-- website asks the person to pick a username on first login instead of
+-- failing the whole signup.
+-- ----------------------------------------------------------------------------
+
+create or replace function public.create_profile_from_metadata(
+  user_id uuid,
+  metadata jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  wanted_username text := lower(trim(coalesce(metadata ->> 'username', '')));
+  wanted_name     text := trim(coalesce(metadata ->> 'display_name', ''));
+begin
+  if wanted_username ~ '^[a-z0-9_]{3,30}$' then
+    insert into public.profiles (id, username, display_name)
+    values (
+      user_id,
+      wanted_username,
+      case when wanted_name = '' then wanted_username else left(wanted_name, 80) end
+    )
+    on conflict do nothing;
+  end if;
+end;
+$$;
+
+-- Only create the public profile once the email is confirmed, so
+-- unconfirmed sign-ups cannot squat usernames or pollute the directory.
+-- (When email confirmation is disabled in Supabase, email_confirmed_at is
+-- already set at insert; the website also has a finish-your-profile
+-- fallback at first login.)
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.email_confirmed_at is not null then
+    perform public.create_profile_from_metadata(new.id, new.raw_user_meta_data);
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.handle_user_confirmed()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if old.email_confirmed_at is null and new.email_confirmed_at is not null then
+    perform public.create_profile_from_metadata(new.id, new.raw_user_meta_data);
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+drop trigger if exists on_auth_user_confirmed on auth.users;
+create trigger on_auth_user_confirmed
+  after update of email_confirmed_at on auth.users
+  for each row execute function public.handle_user_confirmed();
+
+-- ----------------------------------------------------------------------------
+-- Sharing guard: you may only share a post you are allowed to see, and a
+-- friends-only post may only be re-shared as friends-only (never widened
+-- to "everyone").
+-- ----------------------------------------------------------------------------
+
+create or replace function public.validate_shared_post()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  original public.posts%rowtype;
+begin
+  if new.shared_post_id is null then
+    return new;
+  end if;
+
+  select * into original from public.posts where id = new.shared_post_id;
+  if not found then
+    raise exception 'Shared post does not exist';
+  end if;
+
+  if original.visibility = 'friends'
+     and original.author_id <> new.author_id
+     and not exists (
+       select 1 from public.friendships f
+       where f.status = 'accepted'
+         and ((f.requester_id = new.author_id and f.addressee_id = original.author_id)
+           or (f.requester_id = original.author_id and f.addressee_id = new.author_id))
+     ) then
+    raise exception 'You cannot share a post you cannot see';
+  end if;
+
+  if original.visibility = 'friends' and new.visibility = 'everyone' then
+    raise exception 'A friends-only post can only be shared with friends';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists posts_validate_shared on public.posts;
+create trigger posts_validate_shared
+  before insert or update of shared_post_id, visibility on public.posts
+  for each row execute function public.validate_shared_post();
+
+-- ----------------------------------------------------------------------------
+-- Notification triggers
+-- ----------------------------------------------------------------------------
+
+create or replace function public.notify_friendship()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'INSERT' and new.status = 'pending' then
+    insert into public.notifications (user_id, actor_id, type)
+    values (new.addressee_id, new.requester_id, 'friend_request');
+  elsif tg_op = 'UPDATE' and old.status = 'pending' and new.status = 'accepted' then
+    insert into public.notifications (user_id, actor_id, type)
+    values (new.requester_id, new.addressee_id, 'friend_accepted');
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists friendships_notify on public.friendships;
+create trigger friendships_notify
+  after insert or update on public.friendships
+  for each row execute function public.notify_friendship();
+
+create or replace function public.notify_comment()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  post_author uuid;
+begin
+  select author_id into post_author from public.posts where id = new.post_id;
+  if post_author is not null and post_author <> new.author_id
+     and not exists (
+       select 1 from public.notifications n
+       where n.user_id = post_author and n.actor_id = new.author_id
+         and n.type = 'comment' and n.post_id = new.post_id
+         and n.is_read = false
+     ) then
+    insert into public.notifications (user_id, actor_id, type, post_id)
+    values (post_author, new.author_id, 'comment', new.post_id);
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists comments_notify on public.comments;
+create trigger comments_notify
+  after insert on public.comments
+  for each row execute function public.notify_comment();
+
+create or replace function public.notify_reaction()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  post_author uuid;
+begin
+  select author_id into post_author from public.posts where id = new.post_id;
+  if post_author is not null and post_author <> new.user_id
+     and not exists (
+       select 1 from public.notifications n
+       where n.user_id = post_author and n.actor_id = new.user_id
+         and n.type = 'reaction' and n.post_id = new.post_id
+         and n.is_read = false
+     ) then
+    insert into public.notifications (user_id, actor_id, type, post_id)
+    values (post_author, new.user_id, 'reaction', new.post_id);
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists reactions_notify on public.reactions;
+create trigger reactions_notify
+  after insert on public.reactions
+  for each row execute function public.notify_reaction();
+
+create or replace function public.notify_message()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  insert into public.notifications (user_id, actor_id, type, conversation_id)
+  select m.user_id, new.sender_id, 'message', new.conversation_id
+  from public.conversation_members m
+  where m.conversation_id = new.conversation_id
+    and m.user_id <> new.sender_id
+    and not exists (
+      select 1 from public.notifications n
+      where n.user_id = m.user_id and n.actor_id = new.sender_id
+        and n.type = 'message' and n.conversation_id = new.conversation_id
+        and n.is_read = false
+    );
+  return new;
+end;
+$$;
+
+drop trigger if exists messages_notify on public.messages;
+create trigger messages_notify
+  after insert on public.messages
+  for each row execute function public.notify_message();
+
+-- ----------------------------------------------------------------------------
+-- Server-set timestamps + gentle rate limits.
+-- Clients cannot backdate/future-date rows (created_at is forced to now()),
+-- and one account cannot flood the site: posts 10/min, comments 30/min,
+-- messages 60/min, friend requests 20/min.
+-- ----------------------------------------------------------------------------
+
+create or replace function public.force_created_at()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  new.created_at := now();
+  return new;
+end;
+$$;
+
+create or replace function public.enforce_rate_limit()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  recent_count integer;
+  max_per_minute integer;
+begin
+  if tg_table_name = 'posts' then
+    max_per_minute := 10;
+    select count(*) into recent_count from public.posts
+     where author_id = new.author_id
+       and created_at > now() - interval '1 minute';
+  elsif tg_table_name = 'comments' then
+    max_per_minute := 30;
+    select count(*) into recent_count from public.comments
+     where author_id = new.author_id
+       and created_at > now() - interval '1 minute';
+  elsif tg_table_name = 'messages' then
+    max_per_minute := 60;
+    select count(*) into recent_count from public.messages
+     where sender_id = new.sender_id
+       and created_at > now() - interval '1 minute';
+  elsif tg_table_name = 'friendships' then
+    max_per_minute := 20;
+    select count(*) into recent_count from public.friendships
+     where requester_id = new.requester_id
+       and created_at > now() - interval '1 minute';
+  else
+    return new;
+  end if;
+
+  if recent_count >= max_per_minute then
+    raise exception 'Slow down a little — too many in one minute. Try again shortly.';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists posts_force_created_at on public.posts;
+create trigger posts_force_created_at
+  before insert on public.posts
+  for each row execute function public.force_created_at();
+drop trigger if exists posts_rate_limit on public.posts;
+create trigger posts_rate_limit
+  before insert on public.posts
+  for each row execute function public.enforce_rate_limit();
+
+drop trigger if exists comments_force_created_at on public.comments;
+create trigger comments_force_created_at
+  before insert on public.comments
+  for each row execute function public.force_created_at();
+drop trigger if exists comments_rate_limit on public.comments;
+create trigger comments_rate_limit
+  before insert on public.comments
+  for each row execute function public.enforce_rate_limit();
+
+drop trigger if exists messages_force_created_at on public.messages;
+create trigger messages_force_created_at
+  before insert on public.messages
+  for each row execute function public.force_created_at();
+drop trigger if exists messages_rate_limit on public.messages;
+create trigger messages_rate_limit
+  before insert on public.messages
+  for each row execute function public.enforce_rate_limit();
+
+drop trigger if exists friendships_force_created_at on public.friendships;
+create trigger friendships_force_created_at
+  before insert on public.friendships
+  for each row execute function public.force_created_at();
+drop trigger if exists friendships_rate_limit on public.friendships;
+create trigger friendships_rate_limit
+  before insert on public.friendships
+  for each row execute function public.enforce_rate_limit();
+
+drop trigger if exists reactions_force_created_at on public.reactions;
+create trigger reactions_force_created_at
+  before insert on public.reactions
+  for each row execute function public.force_created_at();
+
+-- ----------------------------------------------------------------------------
+-- RPC functions used by the website for state changes that must be checked
+-- as a whole. All of them require a signed-in user.
+-- ----------------------------------------------------------------------------
+
+create or replace function public.accept_friend_request(from_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Not signed in';
+  end if;
+
+  update public.friendships
+     set status = 'accepted'
+   where requester_id = from_user_id
+     and addressee_id = auth.uid()
+     and status = 'pending';
+
+  if not found then
+    raise exception 'No pending friend request from that person';
+  end if;
+end;
+$$;
+
+create or replace function public.create_private_conversation(other_user_id uuid)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  me uuid := auth.uid();
+  existing_id uuid;
+  new_id uuid;
+begin
+  if me is null then
+    raise exception 'Not signed in';
+  end if;
+  if other_user_id = me then
+    raise exception 'You cannot start a private chat with yourself';
+  end if;
+  if not exists (select 1 from public.profiles where id = other_user_id) then
+    raise exception 'That person is not on Mamar Tong';
+  end if;
+
+  -- Reuse the existing 1-to-1 conversation if there already is one.
+  select c.id into existing_id
+  from public.conversations c
+  where c.is_group = false
+    and exists (select 1 from public.conversation_members m
+                where m.conversation_id = c.id and m.user_id = me)
+    and exists (select 1 from public.conversation_members m
+                where m.conversation_id = c.id and m.user_id = other_user_id)
+    and (select count(*) from public.conversation_members m
+         where m.conversation_id = c.id) = 2
+  limit 1;
+
+  if existing_id is not null then
+    return existing_id;
+  end if;
+
+  insert into public.conversations (is_group, name, created_by)
+  values (false, null, me)
+  returning id into new_id;
+
+  insert into public.conversation_members (conversation_id, user_id)
+  values (new_id, me), (new_id, other_user_id);
+
+  return new_id;
+end;
+$$;
+
+create or replace function public.create_group_conversation(
+  group_name text,
+  member_ids uuid[]
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  me uuid := auth.uid();
+  clean_members uuid[];
+  new_id uuid;
+begin
+  if me is null then
+    raise exception 'Not signed in';
+  end if;
+  if char_length(trim(coalesce(group_name, ''))) = 0 then
+    raise exception 'Give the group a name';
+  end if;
+
+  select coalesce(array_agg(distinct m), '{}')
+    into clean_members
+  from unnest(coalesce(member_ids, '{}')) as m
+  where m <> me
+    and exists (select 1 from public.profiles p where p.id = m);
+
+  if coalesce(array_length(clean_members, 1), 0) = 0 then
+    raise exception 'Add at least one person to the group';
+  end if;
+  if array_length(clean_members, 1) > 100 then
+    raise exception 'A group can have at most 100 members';
+  end if;
+
+  insert into public.conversations (is_group, name, created_by)
+  values (true, left(trim(group_name), 80), me)
+  returning id into new_id;
+
+  insert into public.conversation_members (conversation_id, user_id)
+  select new_id, m from unnest(clean_members || me) as m;
+
+  return new_id;
+end;
+$$;
+
+create or replace function public.add_group_member(
+  conv_id uuid,
+  new_member_id uuid
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Not signed in';
+  end if;
+  if not exists (
+    select 1 from public.conversations c
+    where c.id = conv_id and c.is_group = true
+  ) then
+    raise exception 'That is not a group chat';
+  end if;
+  if not public.is_conversation_member(conv_id) then
+    raise exception 'Only group members can add people';
+  end if;
+  if not exists (select 1 from public.profiles where id = new_member_id) then
+    raise exception 'That person is not on Mamar Tong';
+  end if;
+
+  insert into public.conversation_members (conversation_id, user_id)
+  values (conv_id, new_member_id)
+  on conflict do nothing;
+end;
+$$;
+
+create or replace function public.leave_conversation(conv_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Not signed in';
+  end if;
+  delete from public.conversation_members
+   where conversation_id = conv_id
+     and user_id = auth.uid();
+
+  -- Clean up conversations nobody is left in.
+  delete from public.conversations c
+   where c.id = conv_id
+     and not exists (
+       select 1 from public.conversation_members m
+       where m.conversation_id = conv_id
+     );
+end;
+$$;
+
+create or replace function public.mark_conversation_read(conv_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Not signed in';
+  end if;
+  update public.conversation_members
+     set last_read_at = now()
+   where conversation_id = conv_id
+     and user_id = auth.uid();
+end;
+$$;
+
+create or replace function public.mark_notification_read(notification_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Not signed in';
+  end if;
+  update public.notifications
+     set is_read = true
+   where id = notification_id
+     and user_id = auth.uid();
+end;
+$$;
+
+create or replace function public.mark_all_notifications_read()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Not signed in';
+  end if;
+  update public.notifications
+     set is_read = true
+   where user_id = auth.uid()
+     and is_read = false;
+end;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Row Level Security
+-- ----------------------------------------------------------------------------
+
+alter table public.profiles             enable row level security;
+alter table public.friendships          enable row level security;
+alter table public.posts                enable row level security;
+alter table public.reactions            enable row level security;
+alter table public.comments             enable row level security;
+alter table public.conversations        enable row level security;
+alter table public.conversation_members enable row level security;
+alter table public.messages             enable row level security;
+alter table public.notifications        enable row level security;
+
+-- Profiles: visible to signed-in members (so people can find each other),
+-- writable only by their owner. Logged-out visitors see nothing.
+drop policy if exists profiles_select on public.profiles;
+create policy profiles_select on public.profiles
+  for select to authenticated
+  using (true);
+
+drop policy if exists profiles_insert on public.profiles;
+create policy profiles_insert on public.profiles
+  for insert to authenticated
+  with check (id = auth.uid());
+
+drop policy if exists profiles_update on public.profiles;
+create policy profiles_update on public.profiles
+  for update to authenticated
+  using (id = auth.uid())
+  with check (id = auth.uid());
+
+-- Friendships: only the two people involved can see a row. You can send a
+-- request as yourself, and either side can delete the row (decline, cancel,
+-- or unfriend). Accepting goes through accept_friend_request() above, so
+-- nobody can rewrite a row to fake a friendship.
+drop policy if exists friendships_select on public.friendships;
+create policy friendships_select on public.friendships
+  for select to authenticated
+  using (requester_id = auth.uid() or addressee_id = auth.uid());
+
+drop policy if exists friendships_insert on public.friendships;
+create policy friendships_insert on public.friendships
+  for insert to authenticated
+  with check (requester_id = auth.uid() and status = 'pending');
+
+drop policy if exists friendships_delete on public.friendships;
+create policy friendships_delete on public.friendships
+  for delete to authenticated
+  using (requester_id = auth.uid() or addressee_id = auth.uid());
+
+-- Posts: "everyone" posts are readable by signed-in members; "friends"
+-- posts only by the author and the author's accepted friends.
+drop policy if exists posts_select on public.posts;
+create policy posts_select on public.posts
+  for select to authenticated
+  using (
+    visibility = 'everyone'
+    or author_id = auth.uid()
+    or (visibility = 'friends' and public.is_friend(author_id))
+  );
+
+drop policy if exists posts_insert on public.posts;
+create policy posts_insert on public.posts
+  for insert to authenticated
+  with check (author_id = auth.uid());
+
+drop policy if exists posts_update on public.posts;
+create policy posts_update on public.posts
+  for update to authenticated
+  using (author_id = auth.uid())
+  with check (author_id = auth.uid());
+
+drop policy if exists posts_delete on public.posts;
+create policy posts_delete on public.posts
+  for delete to authenticated
+  using (author_id = auth.uid());
+
+-- Reactions & comments: the EXISTS subquery runs under the posts policy,
+-- so they inherit exactly the visibility of their post. A non-friend can
+-- neither read nor add reactions/comments on a friends-only post.
+drop policy if exists reactions_select on public.reactions;
+create policy reactions_select on public.reactions
+  for select to authenticated
+  using (exists (select 1 from public.posts p where p.id = reactions.post_id));
+
+drop policy if exists reactions_insert on public.reactions;
+create policy reactions_insert on public.reactions
+  for insert to authenticated
+  with check (
+    user_id = auth.uid()
+    and exists (select 1 from public.posts p where p.id = reactions.post_id)
+  );
+
+drop policy if exists reactions_update on public.reactions;
+create policy reactions_update on public.reactions
+  for update to authenticated
+  using (user_id = auth.uid())
+  with check (
+    user_id = auth.uid()
+    and exists (select 1 from public.posts p where p.id = reactions.post_id)
+  );
+
+drop policy if exists reactions_delete on public.reactions;
+create policy reactions_delete on public.reactions
+  for delete to authenticated
+  using (user_id = auth.uid());
+
+drop policy if exists comments_select on public.comments;
+create policy comments_select on public.comments
+  for select to authenticated
+  using (exists (select 1 from public.posts p where p.id = comments.post_id));
+
+drop policy if exists comments_insert on public.comments;
+create policy comments_insert on public.comments
+  for insert to authenticated
+  with check (
+    author_id = auth.uid()
+    and exists (select 1 from public.posts p where p.id = comments.post_id)
+  );
+
+drop policy if exists comments_delete on public.comments;
+create policy comments_delete on public.comments
+  for delete to authenticated
+  using (
+    author_id = auth.uid()
+    or exists (
+      select 1 from public.posts p
+      where p.id = comments.post_id and p.author_id = auth.uid()
+    )
+  );
+
+-- Conversations & members: readable only by members. There are deliberately
+-- no direct INSERT/UPDATE/DELETE policies: creation, adding members,
+-- leaving, and read-marking all go through the checked RPC functions above.
+drop policy if exists conversations_select on public.conversations;
+create policy conversations_select on public.conversations
+  for select to authenticated
+  using (public.is_conversation_member(id));
+
+drop policy if exists conversation_members_select on public.conversation_members;
+create policy conversation_members_select on public.conversation_members
+  for select to authenticated
+  using (public.is_conversation_member(conversation_id));
+
+-- Messages: readable and writable only by members of that conversation,
+-- and you can only send as yourself.
+drop policy if exists messages_select on public.messages;
+create policy messages_select on public.messages
+  for select to authenticated
+  using (public.can_read_message(conversation_id, created_at));
+
+drop policy if exists messages_insert on public.messages;
+create policy messages_insert on public.messages
+  for insert to authenticated
+  with check (
+    sender_id = auth.uid()
+    and public.is_conversation_member(conversation_id)
+  );
+
+drop policy if exists messages_delete on public.messages;
+create policy messages_delete on public.messages
+  for delete to authenticated
+  using (sender_id = auth.uid());
+
+-- Notifications: yours only. Created by triggers; marked read via RPC.
+drop policy if exists notifications_select on public.notifications;
+create policy notifications_select on public.notifications
+  for select to authenticated
+  using (user_id = auth.uid());
+
+-- ----------------------------------------------------------------------------
+-- Privileges. RLS still applies on top of these grants. Anonymous visitors
+-- get no table access at all (only the username_available check).
+-- ----------------------------------------------------------------------------
+
+-- Start from zero: Supabase default privileges can otherwise leave broader
+-- grants (UPDATE/DELETE/TRUNCATE) on these tables than intended.
+revoke all on public.profiles, public.friendships, public.posts,
+  public.reactions, public.comments, public.conversations,
+  public.conversation_members, public.messages, public.notifications
+  from public, anon, authenticated;
+
+grant select, insert, update on public.profiles to authenticated;
+grant select, insert, delete on public.friendships to authenticated;
+grant select, insert, update, delete on public.posts to authenticated;
+grant select, insert, update, delete on public.reactions to authenticated;
+grant select, insert, delete on public.comments to authenticated;
+grant select on public.conversations to authenticated;
+grant select on public.conversation_members to authenticated;
+grant select, insert, delete on public.messages to authenticated;
+grant select on public.notifications to authenticated;
+
+revoke execute on function public.is_friend(uuid) from public, anon;
+revoke execute on function public.is_conversation_member(uuid) from public, anon;
+revoke execute on function public.can_read_message(uuid, timestamptz) from public, anon;
+grant execute on function public.is_friend(uuid) to authenticated;
+grant execute on function public.is_conversation_member(uuid) to authenticated;
+grant execute on function public.can_read_message(uuid, timestamptz) to authenticated;
+
+grant execute on function public.username_available(text) to anon, authenticated;
+
+revoke execute on function public.accept_friend_request(uuid) from public, anon;
+revoke execute on function public.create_private_conversation(uuid) from public, anon;
+revoke execute on function public.create_group_conversation(text, uuid[]) from public, anon;
+revoke execute on function public.add_group_member(uuid, uuid) from public, anon;
+revoke execute on function public.leave_conversation(uuid) from public, anon;
+revoke execute on function public.mark_conversation_read(uuid) from public, anon;
+revoke execute on function public.mark_notification_read(uuid) from public, anon;
+revoke execute on function public.mark_all_notifications_read() from public, anon;
+
+grant execute on function public.accept_friend_request(uuid) to authenticated;
+grant execute on function public.create_private_conversation(uuid) to authenticated;
+grant execute on function public.create_group_conversation(text, uuid[]) to authenticated;
+grant execute on function public.add_group_member(uuid, uuid) to authenticated;
+grant execute on function public.leave_conversation(uuid) to authenticated;
+grant execute on function public.mark_conversation_read(uuid) to authenticated;
+grant execute on function public.mark_notification_read(uuid) to authenticated;
+grant execute on function public.mark_all_notifications_read() to authenticated;
+
+-- Trigger/helper functions are not meant to be called directly via the API.
+revoke execute on function public.create_profile_from_metadata(uuid, jsonb) from public, anon, authenticated;
+revoke execute on function public.handle_new_user() from public, anon, authenticated;
+revoke execute on function public.handle_user_confirmed() from public, anon, authenticated;
+revoke execute on function public.force_created_at() from public, anon, authenticated;
+revoke execute on function public.enforce_rate_limit() from public, anon, authenticated;
+revoke execute on function public.validate_shared_post() from public, anon, authenticated;
+revoke execute on function public.notify_friendship() from public, anon, authenticated;
+revoke execute on function public.notify_comment() from public, anon, authenticated;
+revoke execute on function public.notify_reaction() from public, anon, authenticated;
+revoke execute on function public.notify_message() from public, anon, authenticated;
+
+-- ----------------------------------------------------------------------------
+-- Realtime: let the website receive new messages / notifications / posts
+-- live. RLS still decides what each signed-in user actually receives.
+-- ----------------------------------------------------------------------------
+
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    begin
+      alter publication supabase_realtime add table public.messages;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.notifications;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.posts;
+    exception when duplicate_object then null;
+    end;
+  end if;
+end;
+$$;

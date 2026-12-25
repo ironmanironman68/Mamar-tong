@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Mamar Tong logo">
+  <title>Mamar Tong</title>
+  <!-- Tea-stall awning -->
+  <path d="M14 34 L26 14 H94 L106 34 Z" fill="#0e7a4f"/>
+  <path d="M30 14 L38 34 H50 L46 14 Z" fill="#f7f3e8"/>
+  <path d="M58 14 L58 34 H70 L66 14 Z" fill="#f7f3e8"/>
+  <path d="M82 14 L78 34 H90 L94 14 Z" fill="#f7f3e8"/>
+  <path d="M14 34 a8 8 0 0 0 16 0 a8 8 0 0 0 16 0 a8 8 0 0 0 16 0 a8 8 0 0 0 16 0 a8 8 0 0 0 16 0 a8 8 0 0 0 12 0 Z" fill="#f2a541"/>
+  <!-- Steam -->
+  <path d="M46 52 q-4 -6 0 -11 q4 -5 0 -10" fill="none" stroke="#0e7a4f" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M62 52 q-4 -6 0 -11 q4 -5 0 -10" fill="none" stroke="#0e7a4f" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M78 52 q-4 -6 0 -11 q4 -5 0 -10" fill="none" stroke="#0e7a4f" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- Glass of cha -->
+  <path d="M38 56 H86 L80 102 a6 6 0 0 1 -6 5 H50 a6 6 0 0 1 -6 -5 Z" fill="#ffffff" stroke="#0e7a4f" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M41 66 H83 L79 98 a4 4 0 0 1 -4 3 H49 a4 4 0 0 1 -4 -3 Z" fill="#c96a1e"/>
+  <text x="62" y="93" text-anchor="middle" font-family="system-ui, sans-serif" font-size="26" font-weight="700" fill="#ffffff">ম</text>
+  <!-- Saucer -->
+  <ellipse cx="62" cy="111" rx="30" ry="5" fill="#0e7a4f"/>
+</svg>

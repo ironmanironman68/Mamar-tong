@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Mamar Tong</title>
+  <meta name="description" content="Mamar Tong — adda with your people. Share posts, connect with friends, and chat privately or in groups.">
+  <meta name="theme-color" content="#0e7a4f">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; font-src 'self'; base-uri 'self'; form-action 'self'">
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <!-- Shown when js/config.js still has placeholder values -->
+  <div id="setup-banner" class="setup-banner" hidden>
+    <strong>Almost there, owner:</strong>
+    Mamar Tong is not connected to its database yet.
+    Create a free Supabase project, run <code>supabase/schema.sql</code>, then paste your
+    Project URL and anon key into <code>js/config.js</code>. Full steps are in <code>README.md</code>.
+  </div>
+
+  <!-- Signed-out / sign-up screen (filled in by js/app.js) -->
+  <main id="auth-view" class="auth-view" hidden></main>
+
+  <!-- Signed-in app -->
+  <div id="app-view" hidden>
+    <header class="topbar">
+      <button type="button" class="brand" data-nav="home" aria-label="Mamar Tong home">
+        <img src="assets/logo.svg" alt="" class="brand-logo">
+        <span class="brand-name">Mamar <span>Tong</span></span>
+      </button>
+
+      <form id="header-search" class="header-search" role="search">
+        <label class="visually-hidden" for="header-search-input">Search Mamar Tong</label>
+        <input id="header-search-input" type="search" placeholder="Search Mamar Tong"
+               autocomplete="off" enterkeyhint="search">
+        <button type="submit" class="btn btn-small btn-primary">Search</button>
+      </form>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-inbox" data-nav="inbox">
+          <span aria-hidden="true">✉</span> Inbox
+          <span id="inbox-badge" class="badge" hidden>0</span>
+        </button>
+        <button type="button" class="btn btn-ghost" data-nav="notifications" aria-label="Notifications">
+          <span aria-hidden="true">🔔</span>
+          <span class="topbar-action-label">Notifications</span>
+          <span id="notifications-badge" class="badge" hidden>0</span>
+        </button>
+        <button type="button" id="topbar-profile" class="topbar-profile" data-nav="profile"
+                aria-label="Your profile"></button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <nav class="sidebar" aria-label="Main">
+        <button type="button" class="nav-item" data-nav="home"><span aria-hidden="true">🏠</span> Home</button>
+        <button type="button" class="nav-item" data-nav="friends"><span aria-hidden="true">👥</span> Friends</button>
+        <button type="button" class="nav-item" data-nav="search"><span aria-hidden="true">🔍</span> Search</button>
+        <button type="button" class="nav-item" data-nav="inbox"><span aria-hidden="true">✉</span> Inbox</button>
+        <button type="button" class="nav-item" data-nav="notifications"><span aria-hidden="true">🔔</span> Notifications</button>
+        <button type="button" class="nav-item" data-nav="profile"><span aria-hidden="true">👤</span> Profile</button>
+        <hr>
+        <button type="button" class="nav-item" id="logout-button"><span aria-hidden="true">↩</span> Log out</button>
+        <p class="sidebar-note">Cha gorom, adda jomuk. 🍵</p>
+      </nav>
+
+      <main id="view" class="view" tabindex="-1"></main>
+    </div>
+
+    <!-- Mobile bottom navigation: every main section is labeled -->
+    <nav class="bottom-nav" aria-label="Main">
+      <button type="button" class="bottom-nav-item" data-nav="home">
+        <span aria-hidden="true">🏠</span><span>Home</span>
+      </button>
+      <button type="button" class="bottom-nav-item" data-nav="friends">
+        <span aria-hidden="true">👥</span><span>Friends</span>
+      </button>
+      <button type="button" class="bottom-nav-item" data-nav="search">
+        <span aria-hidden="true">🔍</span><span>Search</span>
+      </button>
+      <button type="button" class="bottom-nav-item" data-nav="inbox">
+        <span aria-hidden="true">✉</span><span>Inbox</span>
+        <span id="inbox-badge-mobile" class="badge badge-dot" hidden>0</span>
+      </button>
+      <button type="button" class="bottom-nav-item" data-nav="profile">
+        <span aria-hidden="true">👤</span><span>Profile</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script src="js/config.js"></script>
+  <!-- Pinned exact version + integrity hash: if you update the version, update the hash too. -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.min.js"
+          integrity="sha384-xPlYsSCG/gQjLwknZeAPdZpraBh7KIZ+GVbdBo3yzz8sCINvO7Kj215CUGYANena"
+          crossorigin="anonymous"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

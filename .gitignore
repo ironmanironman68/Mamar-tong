@@ -1,0 +1,23 @@
+# Operating system junk
+.DS_Store
+Thumbs.db
+
+# Editor junk
+.vscode/
+.idea/
+*.swp
+
+# Local environment files (real secrets never belong in this repo)
+.env
+.env.local
+.env.*.local
+
+# Dependencies / build output (this site needs neither, but keep them out)
+node_modules/
+dist/
+build/
+
+# NOTE: js/config.js is intentionally NOT ignored. GitHub Pages serves it
+# to visitors, and it only contains the public Supabase URL + anon key.
+# The database is protected by Row Level Security (supabase/schema.sql).
+# Never put a service_role / secret key in config.js.

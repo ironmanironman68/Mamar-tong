@@ -1,0 +1,213 @@
+# 🍵 Mamar Tong
+
+**Cha gorom, adda jomuk.** Mamar Tong is a small social media website:
+everyone gets a personal account with a password, shares posts (for everyone
+or friends only), reacts and comments, adds friends, searches people and
+posts, gets notifications, and chats in an Inbox — privately or in group
+chats. It works on phones and computers, with the Inbox clearly visible on
+both.
+
+## How it works (the short version)
+
+Mamar Tong is made of two free pieces:
+
+| Piece | Job | Where it lives |
+| --- | --- | --- |
+| The website (this folder) | What people see and tap | **GitHub Pages** |
+| The database | Accounts, passwords, posts, friends, messages | **Supabase** (free tier) |
+
+GitHub Pages alone cannot store accounts or messages, which is why Supabase
+is there. You only have to set both up **once**, following the steps below in
+order. After that, you just share one link and people can join from anywhere
+— no Muse account needed.
+
+> 🔐 **If the secret key ever leaks:** if the `service_role` / secret key is
+> ever pasted into this website, committed to GitHub, or shared anywhere,
+> deleting it afterwards is **not** enough — anyone may have copied it.
+> Go to Supabase → Project Settings → API and **rotate / reset** that key
+> immediately. (The website also refuses to start if it detects a secret
+> key in `js/config.js`, as a safety net.)
+
+> 🔐 **One security rule:** the website contains a public Supabase
+> "anon / publishable" key. That is safe **only** because the database rules
+> in `supabase/schema.sql` (Row Level Security) decide what each signed-in
+> person can see: friends-only posts stay between friends, and private/group
+> messages stay inside their conversation. **Never** put the Supabase
+> `service_role` / secret key in this website or repo — it bypasses all
+> those rules.
+
+---
+
+## Part A — Create the database (Supabase, ~10 minutes)
+
+1. Go to [supabase.com](https://supabase.com) and sign up for a free account
+   (you can sign in with GitHub once you have it, or with email).
+2. Click **New project**.
+   - **Name:** `mamar-tong`
+   - **Database password:** make a strong one and save it somewhere safe
+     (a password manager, or written down at home). You will rarely need it,
+     but losing it is a headache.
+   - **Region:** pick the one closest to your friends (for Bangladesh,
+     Singapore or Mumbai are good choices).
+3. Click **Create new project** and wait a minute or two while it is built.
+4. In the left sidebar, open **SQL Editor**, then **New query**.
+5. Open the file `supabase/schema.sql` from this folder, copy **all** of it,
+   paste it into the SQL Editor, and click **Run**.
+   - You should see a success message. This one step creates every table
+     (profiles, posts, friendships, messages, notifications…) and all the
+     security rules.
+6. Now get your two connection values: in the left sidebar open
+   **Project Settings → API** (in some layouts: **Settings → API Keys**).
+   You need:
+   - **Project URL** — looks like `https://abcdefgh.supabase.co`
+   - **anon / publishable key** — a long key labelled `anon` or
+     `publishable`. ⚠️ Do **not** copy the `service_role` / secret key.
+7. Open `js/config.js` in this folder and replace the two placeholder texts
+   with your values, keeping the quotes:
+
+   ```js
+   window.MAMAR_TONG_CONFIG = {
+     SUPABASE_URL: "https://abcdefgh.supabase.co",
+     SUPABASE_ANON_KEY: "your-long-anon-or-publishable-key",
+   };
+   ```
+
+8. Save the file. That is the database done. ✅
+
+**About email confirmation:** by default Supabase emails new members a
+confirmation link before they can log in. That is a good thing — keep it on.
+You will finish one small email setting in Part C, after you know your
+website address.
+
+**Recommended account-security settings** (Supabase → **Authentication**):
+- **Providers → Email:** keep "Confirm email" on, and set the minimum
+  password length to **8** or more.
+- **Bot and Abuse Protection:** turn on **captcha** (hCaptcha or Turnstile)
+  if strangers start creating spam accounts.
+- **Rate Limits:** the defaults are fine; lower them if you see abuse.
+- Once all your friends have joined, you can even turn **off** new sign-ups
+  (Authentication → Providers → Email → "Allow new users to sign up") to
+  make Mamar Tong invite-only in practice. Turn it back on whenever someone
+  new should join.
+
+---
+
+## Part B — Put the website on GitHub (~10 minutes)
+
+1. If you do not have one yet, create a free account at
+   [github.com](https://github.com).
+2. Click **+** (top right) → **New repository**.
+   - **Repository name:** `mamar-tong`
+   - Choose **Public** (GitHub Pages is free for public repositories).
+   - Do **not** tick "Add a README" or other starter files — this folder
+     already has everything.
+   - Click **Create repository**.
+3. On the new empty repository page, click **uploading an existing file**
+   (or **Add file → Upload files**).
+4. Drag in **everything inside this folder** — `index.html`, `css`, `js`,
+   `assets`, `supabase`, `README.md`, and the rest — including the
+   `js/config.js` you edited in Part A. Then click **Commit changes**.
+5. Open the repository's **Settings → Pages**.
+   - Under **Build and deployment → Source**, choose **Deploy from a branch**.
+   - Under **Branch**, choose **main** and **/ (root)**, then click **Save**.
+6. Give GitHub a minute or two to publish the site. ✅
+7. Your website address is:
+
+   ```
+   https://YOUR-GITHUB-USERNAME.github.io/mamar-tong/
+   ```
+
+   (It is also shown in **Settings → Pages** once deployment finishes.)
+
+> From now on, whenever files in the repository change, GitHub Pages
+> republishes the site automatically. No extra steps.
+>
+> ⚠️ Everything in this repository becomes publicly visible on the website.
+> Never commit private files, passwords, or secret keys to it.
+
+---
+
+## Part C — Finish the email setting, then test (5 minutes)
+
+1. Go back to Supabase → **Authentication → URL Configuration**.
+   - **Site URL:** paste your website address from Part B
+     (`https://YOUR-GITHUB-USERNAME.github.io/mamar-tong/`).
+   - Under **Redirect URLs**, add the same address.
+   - Save. This makes confirmation emails send people back to Mamar Tong
+     instead of a dead end.
+2. Open your website address. You should see the Mamar Tong sign-up screen
+   with the tea-stall logo — and **no** yellow "not connected" banner.
+   (If you see that banner, `js/config.js` still has placeholder text or the
+   updated file was not uploaded.)
+3. **Sign up** with your name, a username, your email, and a password.
+   Confirm your email if Supabase sends a link, then log in.
+4. Make your first post. Then, to really test it, ask a friend to join (or
+   sign up a second account with another email) and check together:
+   - friend request → accept,
+   - a friends-only post (a non-friend should not see it),
+   - a private chat and a group chat in the **Inbox**,
+   - search, reactions, comments, and sharing.
+
+## Part D — Invite your people 🎉
+
+Share your website address anywhere — Messenger, WhatsApp, Facebook:
+
+> 🍵 **Mamar Tong is open!** Our own little social media — make your account,
+> add me as a friend, post something, and find me in the Inbox:
+> https://YOUR-GITHUB-USERNAME.github.io/mamar-tong/
+
+Anyone with the link can create an account with email + password. There is
+nothing to install.
+
+---
+
+## Good to know
+
+- **Costs:** GitHub Pages is free. Supabase's free tier is plenty for a
+  friends-and-family social site. One catch: a free Supabase project pauses
+  after about a week with no visitors — if the site suddenly cannot log
+  anyone in, open the Supabase dashboard and click **Restore** on the
+  project. Regular adda prevents this. ☕
+- **Changing the site:** edit the files, commit/upload the change to GitHub,
+  and Pages redeploys automatically. Ren can prepare changes for you; you
+  (or Ren, once GitHub is connected in Muse) push them.
+- **Changing the database:** if a future update includes a new
+  `supabase/schema.sql`, run it again in the SQL Editor. It is written to be
+  safe to re-run on a project that only ever ran this file. If the Supabase
+  project was ever used for experiments, first check **Database → Policies**
+  for unexpected extra policies — an old permissive policy could silently
+  widen access. Best practice: give Mamar Tong its own fresh project.
+- **Your data** lives in your Supabase project, under your account. The
+  tables are visible in **Table Editor** if you are ever curious.
+- **Moderation:** this is a friendly, small-scale site. There is no admin
+  panel yet; if someone misbehaves, you can remove their account in
+  Supabase → **Authentication → Users**. Know what that does: their profile,
+  posts, comments, and messages are deleted with the account. Groups they
+  created stay alive for the remaining members.
+- **Group history:** someone added to a group chat sees messages from when
+  they join, not the earlier history. Leaving and rejoining works the same
+  way.
+
+## Troubleshooting
+
+| Problem | Likely fix |
+| --- | --- |
+| Yellow "not connected" banner on the site | `js/config.js` still has placeholders, or the edited file was not uploaded to GitHub. Fix the values and commit again. |
+| Sign-up works but no confirmation email | Check spam. Then check Part C (Site URL) and Supabase → Authentication → Providers → Email is enabled. |
+| Confirmation link opens the wrong page | The Site URL / Redirect URLs in Part C are missing or wrong. |
+| GitHub Pages shows 404 | Wait a few minutes after first publishing; check Settings → Pages is set to **Deploy from a branch**, branch **main**, folder **/ (root)**, and that `index.html` is in the repository root. |
+| "Username already taken" | Someone (maybe you, in a test) already has it. Pick another. |
+| Login suddenly fails for everyone | The free Supabase project may have paused — restore it in the Supabase dashboard. |
+
+## What's in this folder
+
+```
+index.html                  The website page (all screens render here)
+css/styles.css              Look & feel, including the mobile bottom bar
+js/app.js                   The whole app: auth, feed, friends, inbox…
+js/config.js                ← YOUR Supabase URL + anon key go here
+js/config.example.js        Template showing the same two values
+assets/logo.svg             The Mamar Tong tea-stall logo
+supabase/schema.sql         Database tables + security rules (run once)
+.env.example                Reminder of the config values (not used at runtime)
+```
