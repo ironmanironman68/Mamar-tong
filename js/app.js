@@ -467,7 +467,7 @@ function composerHtml() {
 /* ---------------- Views: Home, Friends, Search ---------------- */
 
 async function renderHome() {
-  viewEl.innerHTML = `${pageHeadHtml("Home", "Cha gorom, adda jomuk — see what your people are sharing.")}
+  viewEl.innerHTML = `${pageHeadHtml("Home", "Cha gorom, adda hok chorom — see what your people are sharing.")}
     ${composerHtml()}<div id="feed">${loadingHtml("Loading your feed…")}</div>`;
   const { data, error } = await db
     .from("posts").select("*").order("created_at", { ascending: false }).limit(50);
@@ -1047,7 +1047,7 @@ function authHeroHtml() {
   return `<div class="auth-hero">
     <img src="assets/logo.svg" alt="Mamar Tong logo — a glass of cha under a tea-stall awning">
     <h1>Mamar <span>Tong</span></h1>
-    <p>Cha gorom, adda jomuk. Your people, your posts, your inbox.</p>
+    <p>Cha gorom, adda hok chorom. Your people, your posts, your inbox.</p>
     <div class="auth-features" aria-hidden="true">
       <span>${icon("home", "icon icon-sm")} Posts</span>
       <span>${icon("users", "icon icon-sm")} Friends</span>

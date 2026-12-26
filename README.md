@@ -1,6 +1,6 @@
 # 🍵 Mamar Tong
 
-**Cha gorom, adda jomuk.** Mamar Tong is a small social media website:
+**Cha gorom, adda hok chorom.** Mamar Tong is a small social media website:
 everyone gets a personal account with a password, shares posts (for everyone
 or friends only), reacts and comments, adds friends, searches people and
 posts, gets notifications, and chats in an Inbox — privately or in group
