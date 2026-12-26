@@ -256,7 +256,34 @@ js/config.js                ← YOUR Supabase URL + anon key go here
 js/config.example.js        Template showing the same two values
 assets/logo.svg             The Mamar Tong tea-stall logo
 supabase/schema.sql         Database tables + security rules (run once)
+supabase/migrations/        One-time updates for existing installs
 supabase/functions/username-login/index.ts
                             Server piece for log-in-with-username (Part A2)
 .env.example                Reminder of the config values (not used at runtime)
 ```
+
+---
+
+## Pages, menu, message status & text boxes
+
+- **Separate pages:** every section has its own address — `#/home`,
+  `#/friends`, `#/search`, `#/inbox`, `#/inbox/<conversation>`,
+  `#/notifications`, `#/profile`, `#/profile/<username>`, `#/post/<id>`,
+  `#/edit-profile`. Back/forward, refresh and shared deep links land on the
+  right page (after log-in if needed), and the browser tab title follows.
+- **Menu bar:** the top bar carries Home / Friends / Search / Inbox /
+  Notifications / Profile with badges, plus your avatar menu (View profile,
+  Edit profile, Log out). On phones there is also a hamburger menu with a
+  slide-in drawer, and the labeled bottom bar stays.
+- **Message status:** your messages show **Sent** ✓, **Delivered** ✓✓ and
+  **Seen** ✓✓ (green), and groups show **Seen by …**. Seen uses the existing
+  read marker. Delivered needs one small database update on existing
+  installs — run `supabase/migrations/20261227_message_status.sql` once in
+  Supabase → **SQL Editor** → **Run** (safe to re-run). Fresh installs get
+  it from `supabase/schema.sql` automatically. Until the migration is run,
+  the site still works and shows Sent/Seen only.
+  "Delivered" means the other person's device loaded the Inbox or opened
+  the chat — it is not a push-notification receipt.
+- **Text boxes** (post, comment, chat, edit post, bio) start compact and
+  grow as you type, up to a limit, then scroll inside the box. In chat and
+  comments, **Enter** sends and **Shift+Enter** makes a new line.

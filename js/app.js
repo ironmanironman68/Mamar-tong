@@ -40,9 +40,16 @@ let currentUser = null;      // auth user
 let currentProfile = null;   // row from public.profiles
 let currentView = "home";
 let currentParams = {};
+let currentRoutePath = "#/home";
+let pendingRoute = null;      // deep link remembered while logged out
 let realtimeChannel = null;
 let chatPollTimer = null;
 let currentChatIsGroup = false;
+let currentChatMembers = [];  // membership rows (read/delivered markers)
+let currentChatProfiles = new Map();
+let chatRenderSignature = "";
+let deliveredRpcAvailable = true;
+const deliveredMarkedAt = new Map();
 let passwordRecovery = false;
 const profileCache = new Map();
 
@@ -99,6 +106,9 @@ const ICON_PATHS = {
   smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>',
   message: '<path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5z"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  checkDouble: '<path d="m2.5 13.5 4 4L15 9"/><path d="m11 17.5 1.5 1.5L21 10.5"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
 };
 
 function icon(name, className = "icon") {
@@ -204,9 +214,31 @@ function emptyHtml(iconName, text, title = "") {
   </div>`;
 }
 
-function pageHeadHtml(title, subtitle = "") {
-  return `<div class="page-head"><h1>${esc(title)}</h1>
-    ${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div>`;
+function pageHeadHtml(title, subtitle = "", actionsHtml = "") {
+  return `<div class="page-head">
+    <div class="page-head-text"><h1>${esc(title)}</h1>
+    ${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div>
+    ${actionsHtml ? `<div class="page-head-actions">${actionsHtml}</div>` : ""}
+  </div>`;
+}
+
+/* Auto-growing text boxes: start at a fixed compact height, grow with the
+   text up to a max height, then scroll inside the box. */
+function autoGrow(el) {
+  if (!el || el.tagName !== "TEXTAREA") return;
+  const max = Number(el.dataset.maxHeight || 180);
+  el.style.height = "auto";
+  const next = Math.min(el.scrollHeight, max);
+  el.style.height = `${next}px`;
+  el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+}
+function initAutoGrow(root = document) {
+  root.querySelectorAll("textarea.auto-grow").forEach((el) => autoGrow(el));
+}
+function resetTextBox(el) {
+  if (!el) return;
+  el.value = "";
+  autoGrow(el);
 }
 
 function openModal(html) {
@@ -214,6 +246,7 @@ function openModal(html) {
   root.innerHTML = `<div class="modal-backdrop" data-close-modal>
       <div class="modal" role="dialog" aria-modal="true">${html}</div>
     </div>`;
+  initAutoGrow(root);
   const first = root.querySelector("input, textarea, select, button");
   if (first) first.focus();
 }
@@ -311,8 +344,8 @@ function personRowHtml(profile, friendships) {
   return `<div class="person-row">
     ${avatarHtml(profile)}
     <div class="person-info">
-      <button type="button" class="post-author" data-action="open-profile" data-id="${esc(profile.id)}">${esc(profile.display_name)}</button>
-      <div class="sub">@${esc(profile.username)}${profile.hometown ? ` · ${esc(profile.hometown)}` : ""}</div>
+      <button type="button" class="post-author truncate" title="${esc(profile.display_name)}" data-action="open-profile" data-id="${esc(profile.id)}" data-username="${esc(profile.username)}">${esc(profile.display_name)}</button>
+      <div class="sub truncate" title="@${esc(profile.username)}${profile.hometown ? ` · ${esc(profile.hometown)}` : ""}">@${esc(profile.username)}${profile.hometown ? ` · ${esc(profile.hometown)}` : ""}</div>
     </div>
     <div class="person-actions">${personActionsHtml(profile, state)}</div>
   </div>`;
@@ -384,7 +417,7 @@ function postHtml(item) {
         <div class="post-head">
           ${avatarHtml(sharedAuthor, "sm")}
           <div>
-            <button type="button" class="post-author" data-action="open-profile" data-id="${esc(shared.author_id)}">${esc(sharedAuthor ? sharedAuthor.display_name : "Former member")}</button>
+            <button type="button" class="post-author truncate" title="${esc(sharedAuthor ? sharedAuthor.display_name : "Former member")}" data-action="open-profile" data-id="${esc(shared.author_id)}" data-username="${esc(sharedAuthor ? sharedAuthor.username : "")}">${esc(sharedAuthor ? sharedAuthor.display_name : "Former member")}</button>
             <div class="post-meta">${esc(timeAgo(shared.created_at))}</div>
           </div>
         </div>
@@ -406,7 +439,7 @@ function postHtml(item) {
     <div class="post-head">
       ${avatarHtml(author)}
       <div style="flex:1;min-width:0">
-        <button type="button" class="post-author" data-action="open-profile" data-id="${esc(post.author_id)}">${esc(authorName)}</button>
+        <button type="button" class="post-author truncate" title="${esc(authorName)}" data-action="open-profile" data-id="${esc(post.author_id)}" data-username="${esc(author ? author.username : "")}">${esc(authorName)}</button>
         <div class="post-meta">@${esc(author ? author.username : "unknown")} · ${esc(timeAgo(post.created_at))} · ${visibilityLabel}</div>
       </div>
       ${post.author_id === currentUser.id
@@ -448,7 +481,7 @@ function composerHtml() {
       <div class="composer-top">
         ${avatarHtml(currentProfile)}
         <label class="visually-hidden" for="composer-text">Write a post</label>
-        <textarea id="composer-text" maxlength="5000" rows="2"
+        <textarea id="composer-text" class="auto-grow" maxlength="5000" rows="1" data-max-height="220"
           placeholder="What's on your mind, ${esc(firstName)}?"></textarea>
       </div>
       <div class="composer-row">
@@ -484,7 +517,7 @@ async function renderHome() {
 }
 
 async function renderFriends() {
-  viewEl.innerHTML = `${pageHeadHtml("Friends", "Your people on Mamar Tong.")}${loadingHtml("Loading people…")}`;
+  viewEl.innerHTML = `${pageHeadHtml("Friends", "Your people on Mamar Tong.", `<a class="btn btn-small btn-primary" href="#/search" data-nav="search">${icon("search", "icon icon-sm")} Search people</a>`)}${loadingHtml("Loading people…")}`;
   const friendships = await loadFriendships();
   const { data: people, error } = await db
     .from("profiles").select("*").neq("id", currentUser.id)
@@ -508,7 +541,7 @@ async function renderFriends() {
     </section>`;
 
   if (currentView !== "friends") return;
-  viewEl.innerHTML = `${pageHeadHtml("Friends", "Your people on Mamar Tong.")}
+  viewEl.innerHTML = `${pageHeadHtml("Friends", "Your people on Mamar Tong.", `<a class="btn btn-small btn-primary" href="#/search" data-nav="search">${icon("search", "icon icon-sm")} Search people</a>`)}
     ${incoming.length ? section("Friend requests", incoming, "") : ""}
     ${section(`Your friends (${friends.length})`, friends,
       "No friends yet. Send a request below, or search for people.")}
@@ -608,7 +641,7 @@ function notificationText(notification, actor) {
 }
 
 async function renderNotifications() {
-  viewEl.innerHTML = `${pageHeadHtml("Notifications")}${loadingHtml("Loading notifications…")}`;
+  viewEl.innerHTML = `${pageHeadHtml("Notifications", "Friend requests, comments, reactions and messages.")}${loadingHtml("Loading notifications…")}`;
   const { data, error } = await db
     .from("notifications").select("*")
     .order("created_at", { ascending: false }).limit(50);
@@ -617,11 +650,11 @@ async function renderNotifications() {
   if (currentView !== "notifications") return;
 
   if (!(data || []).length) {
-    viewEl.innerHTML = `${pageHeadHtml("Notifications")}${emptyHtml("bell", "Nothing yet. Friend requests, comments, reactions and messages will show up here.")}`;
+    viewEl.innerHTML = `${pageHeadHtml("Notifications", "Friend requests, comments, reactions and messages.")}${emptyHtml("bell", "Nothing yet. Friend requests, comments, reactions and messages will show up here.")}`;
     return;
   }
 
-  viewEl.innerHTML = `${pageHeadHtml("Notifications")}
+  viewEl.innerHTML = `${pageHeadHtml("Notifications", "Friend requests, comments, reactions and messages.", `<button type="button" class="btn btn-small" data-action="mark-all-notifications">${icon("check", "icon icon-sm")} Mark all as read</button>`)}
     <section class="card">
       <div class="composer-row" style="margin:0 0 8px">
         <span class="spacer"></span>
@@ -646,11 +679,11 @@ async function renderNotifications() {
 }
 
 async function renderSinglePost(postId) {
-  viewEl.innerHTML = `${pageHeadHtml("Post")}${loadingHtml("Loading post…")}`;
+  viewEl.innerHTML = `${pageHeadHtml("Post", "A post on Mamar Tong.")}${loadingHtml("Loading post…")}`;
   const { data, error } = await db.from("posts").select("*").eq("id", postId).maybeSingle();
   if (error) throw error;
   if (currentView !== "post") return;
-  viewEl.innerHTML = `${pageHeadHtml("Post")}
+  viewEl.innerHTML = `${pageHeadHtml("Post", "A post on Mamar Tong.")}
     ${data ? await postsListHtml([data], "")
            : emptyHtml("lock", "This post is not available to you. It may be friends-only or deleted.")}`;
 }
@@ -658,9 +691,20 @@ async function renderSinglePost(postId) {
 /* ---------------- Views: Profile ---------------- */
 
 async function renderProfile(params = {}) {
-  const profileId = params.id || currentUser.id;
   viewEl.innerHTML = loadingHtml("Loading profile…");
-  const profile = await fetchProfile(profileId);
+  let profile = null;
+  const key = params.username || params.id || "";
+  if (!key) {
+    profile = currentProfile;
+  } else if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)) {
+    profile = await fetchProfile(key);
+  } else {
+    const { data, error } = await db.from("profiles").select("*")
+      .eq("username", key.replace(/^@/, "").toLowerCase()).maybeSingle();
+    if (error) throw error;
+    profile = data;
+    if (profile) profileCache.set(profile.id, profile);
+  }
   if (!profile) {
     viewEl.innerHTML = emptyHtml("user", "This profile could not be found.", "Profile not found");
     return;
@@ -682,6 +726,7 @@ async function renderProfile(params = {}) {
   }
 
   if (currentView !== "profile") return;
+  document.title = `${profile.display_name} (@${profile.username}) · Mamar Tong`;
   viewEl.innerHTML = `
     <section class="card">
       <div class="profile-cover" style="background:${esc(profile.cover_color)}"></div>
@@ -741,7 +786,7 @@ function renderEditProfile() {
         </div>
         <div class="field">
           <label for="edit-bio">Bio</label>
-          <textarea id="edit-bio" maxlength="300" rows="3">${esc(p.bio)}</textarea>
+          <textarea id="edit-bio" class="auto-grow" data-max-height="180" maxlength="300" rows="2">${esc(p.bio)}</textarea>
         </div>
         <div class="field">
           <label for="edit-hometown">Hometown</label>
@@ -793,6 +838,10 @@ async function loadConversations() {
     .order("created_at", { ascending: false }).limit(400);
   if (messageError) throw messageError;
 
+  // Our device just received these conversations: mark delivery (throttled,
+  // and silently skipped until the message-status migration is run).
+  convIds.forEach((id) => { markDelivered(id).catch(() => {}); });
+
   const items = await Promise.all((conversations || []).map(async (conversation) => {
     const members = (allMembers || [])
       .filter((m) => m.conversation_id === conversation.id)
@@ -822,42 +871,115 @@ async function loadConversations() {
   });
 }
 
-async function renderInbox() {
-  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}${loadingHtml("Loading your chats…")}`;
-  const conversations = await loadConversations();
-  if (currentView !== "inbox") return;
+/* Message status: Sent -> Delivered -> Seen.
+   Seen uses other members' last_read_at; Delivered uses last_delivered_at
+   (absent until supabase/migrations/20261227_message_status.sql is run, in
+   which case status gracefully shows Sent/Seen only). */
+async function markDelivered(conversationId) {
+  if (!db || !deliveredRpcAvailable || !conversationId) return;
+  const last = deliveredMarkedAt.get(conversationId) || 0;
+  if (Date.now() - last < 20000) return;
+  deliveredMarkedAt.set(conversationId, Date.now());
+  const { error } = await db.rpc("mark_conversation_delivered", { conv_id: conversationId });
+  if (error) {
+    // Function/column not there yet (migration not run): stop trying.
+    deliveredRpcAvailable = false;
+  }
+}
 
-  const rows = conversations.map((item) => {
+function messageStatus(message, memberRows, profiles, isGroup) {
+  if (message.pending) return { key: "sending", label: "Sending…" };
+  const created = new Date(message.created_at).getTime();
+  const others = (memberRows || []).filter((m) => m.user_id !== currentUser.id);
+  const atOrAfter = (value) => value && new Date(value).getTime() >= created;
+  const seenBy = others.filter((m) => atOrAfter(m.last_read_at));
+  const deliveredBy = others.filter(
+    (m) => atOrAfter(m.last_delivered_at) || atOrAfter(m.last_read_at));
+  const names = (rows) => rows.map((m) => {
+    const profile = profiles && profiles.get(m.user_id);
+    return profile ? profile.display_name : "Member";
+  });
+  if (isGroup) {
+    if (seenBy.length && seenBy.length >= others.length) {
+      return { key: "seen", label: "Seen by everyone", detail: names(seenBy).join(", ") };
+    }
+    if (seenBy.length) {
+      const seenNames = names(seenBy);
+      return {
+        key: "seen",
+        label: seenNames.length <= 2 ? `Seen by ${seenNames.join(", ")}` : `Seen by ${seenBy.length}`,
+        detail: seenNames.join(", "),
+      };
+    }
+    if (others.length && deliveredBy.length >= others.length) {
+      return { key: "delivered", label: "Delivered", detail: names(deliveredBy).join(", ") };
+    }
+    return { key: "sent", label: "Sent", detail: "" };
+  }
+  if (seenBy.length) return { key: "seen", label: "Seen", detail: "" };
+  if (deliveredBy.length) return { key: "delivered", label: "Delivered", detail: "" };
+  return { key: "sent", label: "Sent", detail: "" };
+}
+
+function messageStatusHtml(message, memberRows, profiles, isGroup) {
+  const status = messageStatus(message, memberRows, profiles, isGroup);
+  const tick = status.key === "sending" ? icon("clock", "icon icon-xs")
+    : status.key === "sent" ? icon("check", "icon icon-xs")
+    : icon("checkDouble", "icon icon-xs");
+  return `<span class="message-status status-${status.key}" title="${esc(status.detail || status.label)}"
+    aria-label="Message status: ${esc(status.label)}">${tick}<span>${esc(status.label)}</span></span>`;
+}
+
+function conversationRowsHtml(conversations, activeId = "") {
+  if (!conversations.length) {
+    return `<div class="empty-state">
+      <span class="empty-icon" aria-hidden="true">${icon("inbox", "icon icon-lg")}</span>
+      <h2>No chats yet</h2>
+      <p>Start a private chat with a friend, or create a group for the whole adda.</p>
+    </div>`;
+  }
+  return conversations.map((item) => {
     const { conversation, others, lastMessage, unread, title } = item;
     const preview = lastMessage
       ? `${lastMessage.sender_id === currentUser.id ? "You: " : ""}${lastMessage.content}`
       : "No messages yet — say salaam!";
-    const icon = conversation.is_group
+    const avatar = conversation.is_group
       ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
       : avatarHtml(others[0]);
-    return `<button type="button" class="conversation-row" data-action="open-conversation" data-id="${esc(conversation.id)}">
-      ${icon}
+    return `<a class="conversation-row ${conversation.id === activeId ? "active" : ""}"
+        href="#/inbox/${esc(conversation.id)}" data-action="open-conversation" data-id="${esc(conversation.id)}">
+      ${avatar}
       <span class="conversation-info">
-        <span class="name">${esc(title)} ${unread ? `<span class="badge">${unread}</span>` : ""}</span>
-        <span class="preview ${unread ? "unread" : ""}">${esc(preview)}</span>
+        <span class="name"><span class="truncate" title="${esc(title)}">${esc(title)}</span>${unread ? `<span class="badge">${unread}</span>` : ""}</span>
+        <span class="preview ${unread ? "unread" : ""}" title="${esc(preview)}">${esc(preview)}</span>
       </span>
-      <span class="post-meta">${esc(timeAgo(lastMessage ? lastMessage.created_at : conversation.created_at))}</span>
-    </button>`;
+      <span class="post-meta conversation-time">${esc(timeAgo(lastMessage ? lastMessage.created_at : conversation.created_at))}</span>
+    </a>`;
   }).join("");
+}
 
-  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}
-    <section class="card">
-      <div class="composer-row" style="margin:0 0 10px">
-        <button type="button" class="btn btn-primary" data-action="new-private-chat">${icon("message", "icon icon-sm")} New private chat</button>
-        <button type="button" class="btn" data-action="new-group-chat">${icon("users", "icon icon-sm")} Create group chat</button>
-      </div>
-      ${conversations.length ? rows
-        : `<div class="empty-state">
-             <span class="empty-icon" aria-hidden="true">${icon("inbox", "icon icon-lg")}</span>
-             <h2>No chats yet</h2>
-             <p>Start a private chat with a friend, or create a group for the whole adda.</p>
-           </div>`}
-    </section>`;
+function inboxActionsHtml() {
+  return `<button type="button" class="btn btn-small btn-primary" data-action="new-private-chat">${icon("message", "icon icon-sm")} New private chat</button>
+    <button type="button" class="btn btn-small" data-action="new-group-chat">${icon("users", "icon icon-sm")} Create group chat</button>`;
+}
+
+async function renderInbox() {
+  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.", inboxActionsHtml())}${loadingHtml("Loading your chats…")}`;
+  const conversations = await loadConversations();
+  if (currentView !== "inbox") return;
+  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.", inboxActionsHtml())}
+    <div class="inbox-layout">
+      <section class="card inbox-list" aria-label="Conversations">
+        ${conversationRowsHtml(conversations)}
+      </section>
+      <section class="card inbox-placeholder" aria-hidden="true">
+        <div class="empty-state">
+          <img class="empty-logo" src="assets/logo.svg" alt="">
+          <h2>Choose a chat</h2>
+          <p>Pick a conversation on the left, or start a new private or group chat.</p>
+        </div>
+      </section>
+    </div>`;
 }
 
 async function peoplePickerList(excludeIds = []) {
@@ -940,7 +1062,7 @@ async function openAddGroupMember(conversationId, memberIds) {
     </div>`);
 }
 
-function messagesHtml(messages, profiles, isGroup) {
+function messagesHtml(messages, profiles, isGroup, memberRows = currentChatMembers) {
   if (!messages.length) {
     return `<div class="empty-state">
       <img class="empty-logo" src="assets/logo.svg" alt="" aria-hidden="true">
@@ -951,48 +1073,87 @@ function messagesHtml(messages, profiles, isGroup) {
   return messages.map((message) => {
     const mine = message.sender_id === currentUser.id;
     const sender = profiles.get(message.sender_id);
-    return `<div class="message ${mine ? "mine" : ""}">
+    return `<div class="message ${mine ? "mine" : ""}" data-message-id="${esc(message.id)}">
       ${mine ? "" : avatarHtml(sender, "sm")}
-      <div>
-        ${!mine && isGroup ? `<div class="message-sender">${esc(sender ? sender.display_name : "Former member")}</div>` : ""}
+      <div class="message-main">
+        ${!mine && isGroup ? `<div class="message-sender truncate" title="${esc(sender ? sender.display_name : "Former member")}">${esc(sender ? sender.display_name : "Former member")}</div>` : ""}
         <div class="message-bubble">${esc(message.content)}</div>
-        <div class="message-time">${esc(timeAgo(message.created_at))}</div>
+        <div class="message-meta">
+          <span class="message-time">${esc(message.pending ? "Sending…" : timeAgo(message.created_at))}</span>
+          ${mine ? messageStatusHtml(message, memberRows, profiles, isGroup) : ""}
+        </div>
       </div>
     </div>`;
   }).join("");
 }
 
-async function loadChatMessages(conversationId, isGroup) {
-  const { data, error } = await db
-    .from("messages").select("*").eq("conversation_id", conversationId)
-    .order("created_at", { ascending: false }).limit(300);
-  if (error) throw error;
-  const messages = [...(data || [])].reverse();
-  const profiles = await fetchProfiles(messages.map((m) => m.sender_id));
-  const box = document.getElementById("chat-messages");
-  if (box && currentView === "chat" && currentParams.id === conversationId) {
-    box.innerHTML = messagesHtml(messages, profiles, isGroup);
-    box.scrollTop = box.scrollHeight;
+async function loadChatMessages(conversationId, isGroup, options = {}) {
+  const [messagesResult, membersResult] = await Promise.all([
+    db.from("messages").select("*").eq("conversation_id", conversationId)
+      .order("created_at", { ascending: false }).limit(300),
+    db.from("conversation_members").select("*").eq("conversation_id", conversationId),
+  ]);
+  if (messagesResult.error) throw messagesResult.error;
+  const messages = [...(messagesResult.data || [])].reverse();
+  const memberRows = membersResult.error ? currentChatMembers : (membersResult.data || []);
+  currentChatMembers = memberRows;
+  const profiles = await fetchProfiles([
+    ...messages.map((m) => m.sender_id),
+    ...memberRows.map((m) => m.user_id),
+  ]);
+  currentChatProfiles = profiles;
+
+  // This device received the conversation; if the newest message is from
+  // someone else and the chat is open, it has also been seen.
+  markDelivered(conversationId).catch(() => {});
+  const mine = memberRows.find((m) => m.user_id === currentUser.id);
+  const latestOther = [...messages].reverse().find((m) => m.sender_id !== currentUser.id);
+  if (latestOther && mine &&
+      new Date(latestOther.created_at) > new Date(mine.last_read_at || 0)) {
+    db.rpc("mark_conversation_read", { conv_id: conversationId })
+      .then(() => refreshBadges()).catch(() => {});
   }
+
+  const box = document.getElementById("chat-messages");
+  if (!box || currentView !== "chat" || currentParams.id !== conversationId) return;
+  const signature = JSON.stringify([
+    messages.map((m) => [m.id, m.content]),
+    memberRows.map((m) => [m.user_id, m.last_read_at, m.last_delivered_at || ""]),
+  ]);
+  if (signature === chatRenderSignature && !options.force) return;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+  const pending = box.querySelectorAll(".message.pending-message");
+  box.innerHTML = messagesHtml(messages, profiles, isGroup, memberRows);
+  pending.forEach((el) => box.appendChild(el));
+  chatRenderSignature = signature;
+  if (options.scrollToLatest || nearBottom) box.scrollTop = box.scrollHeight;
 }
 
 async function renderChat(params = {}) {
   const conversationId = params.id;
-  viewEl.innerHTML = loadingHtml("Opening chat…");
+  chatRenderSignature = "";
+  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.", inboxActionsHtml())}${loadingHtml("Opening chat…")}`;
 
-  const { data: conversation, error } = await db
-    .from("conversations").select("*").eq("id", conversationId).maybeSingle();
+  const [conversationResult, conversations] = await Promise.all([
+    db.from("conversations").select("*").eq("id", conversationId).maybeSingle(),
+    loadConversations().catch(() => []),
+  ]);
+  const { data: conversation, error } = conversationResult;
   if (error) throw error;
   if (!conversation) {
-    viewEl.innerHTML = `${pageHeadHtml("Inbox")}${emptyHtml("lock", "This chat is not available to you.", "Chat unavailable")}`;
+    viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}
+      ${emptyHtml("lock", "This chat is not available to you.", "Chat unavailable")}
+      <p><a class="btn" href="#/inbox" data-nav="inbox">${icon("back", "icon icon-sm")} Back to Inbox</a></p>`;
     return;
   }
 
   const { data: memberRows, error: memberError } = await db
     .from("conversation_members").select("*").eq("conversation_id", conversationId);
   if (memberError) throw memberError;
-  const memberIds = (memberRows || []).map((m) => m.user_id);
+  currentChatMembers = memberRows || [];
+  const memberIds = currentChatMembers.map((m) => m.user_id);
   const profiles = await fetchProfiles(memberIds);
+  currentChatProfiles = profiles;
   const members = memberIds.map((id) => profiles.get(id)).filter(Boolean);
   const others = members.filter((m) => m.id !== currentUser.id);
   const title = conversation.is_group
@@ -1001,36 +1162,49 @@ async function renderChat(params = {}) {
 
   if (currentView !== "chat") return;
   currentChatIsGroup = conversation.is_group;
-  viewEl.innerHTML = `
-    <div class="chat-head">
-      <button type="button" class="btn btn-small" data-nav="inbox">${icon("back", "icon icon-sm")} Inbox</button>
-      ${conversation.is_group
-        ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
-        : avatarHtml(others[0])}
-      <h1>${esc(title)}</h1>
-      ${conversation.is_group
-        ? `<button type="button" class="btn btn-small" data-action="open-add-member"
-             data-id="${esc(conversation.id)}" data-members="${esc(memberIds.join(","))}">${icon("userPlus", "icon icon-sm")} Add people</button>`
-        : ""}
-      <button type="button" class="btn btn-small btn-ghost" data-action="leave-conversation"
-        data-id="${esc(conversation.id)}" data-group="${conversation.is_group ? "1" : ""}">Leave</button>
-      <div class="chat-members">
-        ${conversation.is_group
-          ? `${members.length} members: ${esc(members.map((m) => m.display_name).join(", "))}`
-          : `Private chat${others[0] ? ` with @${esc(others[0].username)}` : ""}`}
-      </div>
-    </div>
-    <section class="card">
-      <div class="chat-messages" id="chat-messages">${loadingHtml("Loading messages…")}</div>
-      <form class="chat-form" id="chat-form" data-conversation="${esc(conversation.id)}">
-        <label class="visually-hidden" for="chat-input">Write a message</label>
-        <input id="chat-input" type="text" maxlength="4000" autocomplete="off"
-          placeholder="Write a message…" enterkeyhint="send">
-        <button type="submit" class="btn btn-primary">${icon("send", "icon icon-sm")} Send</button>
-      </form>
-    </section>`;
+  document.title = `${title} · Inbox · Mamar Tong`;
+  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.", inboxActionsHtml())}
+    <div class="inbox-layout chat-layout">
+      <section class="card inbox-list" aria-label="Conversations">
+        ${conversationRowsHtml(conversations, conversation.id)}
+      </section>
+      <section class="card chat-card" aria-label="Chat with ${esc(title)}">
+        <div class="chat-head">
+          <a class="btn btn-small chat-back" href="#/inbox" data-nav="inbox">${icon("back", "icon icon-sm")} Inbox</a>
+          ${conversation.is_group
+            ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
+            : avatarHtml(others[0])}
+          <div class="chat-title-wrap">
+            <h2 class="truncate" title="${esc(title)}">${esc(title)}</h2>
+            <div class="chat-members truncate" title="${esc(conversation.is_group ? members.map((m) => m.display_name).join(", ") : (others[0] ? `@${others[0].username}` : ""))}">
+              ${conversation.is_group
+                ? `${members.length} members: ${esc(members.map((m) => m.display_name).join(", "))}`
+                : `Private chat${others[0] ? ` with @${esc(others[0].username)}` : ""}`}
+            </div>
+          </div>
+          ${conversation.is_group
+            ? `<button type="button" class="btn btn-small" data-action="open-add-member"
+                 data-id="${esc(conversation.id)}" data-members="${esc(memberIds.join(","))}">${icon("userPlus", "icon icon-sm")} Add people</button>`
+            : ""}
+          <button type="button" class="btn btn-small btn-ghost" data-action="leave-conversation"
+            data-id="${esc(conversation.id)}" data-group="${conversation.is_group ? "1" : ""}">Leave</button>
+        </div>
+        <div class="chat-messages" id="chat-messages">${loadingHtml("Loading messages…")}</div>
+        <form class="chat-form" id="chat-form" data-conversation="${esc(conversation.id)}">
+          <label class="visually-hidden" for="chat-input">Write a message</label>
+          <textarea id="chat-input" class="auto-grow" rows="1" data-max-height="160"
+            maxlength="4000" autocomplete="off"
+            placeholder="Write a message…" enterkeyhint="send"></textarea>
+          <button type="submit" class="btn btn-primary chat-send">${icon("send", "icon icon-sm")} <span>Send</span></button>
+        </form>
+      </section>
+    </div>`;
 
-  await loadChatMessages(conversation.id, conversation.is_group);
+  initAutoGrow(viewEl);
+  const input = document.getElementById("chat-input");
+  if (input && window.matchMedia("(min-width: 821px)").matches) input.focus();
+  await loadChatMessages(conversation.id, conversation.is_group, { force: true, scrollToLatest: true });
+  markDelivered(conversation.id).catch(() => {});
   await db.rpc("mark_conversation_read", { conv_id: conversation.id });
   refreshBadges();
 
@@ -1039,7 +1213,7 @@ async function renderChat(params = {}) {
     if (currentView === "chat" && currentParams.id === conversation.id) {
       loadChatMessages(conversation.id, conversation.is_group).catch(() => {});
     }
-  }, 6000);
+  }, 5000);
 }
 
 /* ---------------- Auth screens ---------------- */
@@ -1180,6 +1354,30 @@ function renderResetPassword(error = "") {
 
 /* ---------------- Navigation, badges, realtime ---------------- */
 
+const PAGE_TITLES = {
+  home: "Home",
+  friends: "Friends",
+  search: "Search",
+  inbox: "Inbox",
+  chat: "Inbox",
+  notifications: "Notifications",
+  profile: "Profile",
+  "edit-profile": "Edit profile",
+  post: "Post",
+  "not-found": "Page not found",
+};
+
+function renderNotFound() {
+  viewEl.innerHTML = `${pageHeadHtml("Page not found", "That page is not on Mamar Tong.")}
+    <div class="card empty-state">
+      <img class="empty-logo" src="assets/logo.svg" alt="" aria-hidden="true">
+      <h2>This adda corner is empty</h2>
+      <p>The link may be old or mistyped. Head back home for the latest posts.</p>
+      <p style="margin-top:18px"><a class="btn btn-primary" href="#/home" data-nav="home">
+        ${icon("home", "icon icon-sm")} Go to Home</a></p>
+    </div>`;
+}
+
 const RENDERERS = {
   home: renderHome,
   friends: renderFriends,
@@ -1190,27 +1388,146 @@ const RENDERERS = {
   profile: renderProfile,
   "edit-profile": async () => renderEditProfile(),
   post: (params) => renderSinglePost(params.id),
+  "not-found": async () => renderNotFound(),
 };
 
-async function navigate(viewName, params = {}) {
+/* Separate pages via hash routes (#/home, #/inbox/<id>, #/profile/<username>…)
+   so back/forward, refresh and deep links work on static hosting. */
+function routePathFor(viewName, params = {}) {
+  switch (viewName) {
+    case "home": return "#/home";
+    case "friends": return "#/friends";
+    case "search":
+      return params.q ? `#/search?q=${encodeURIComponent(params.q)}` : "#/search";
+    case "inbox": return "#/inbox";
+    case "chat": return `#/inbox/${encodeURIComponent(params.id || "")}`;
+    case "notifications": return "#/notifications";
+    case "profile": {
+      const key = params.username ||
+        (params.id && currentProfile && params.id === currentProfile.id
+          ? currentProfile.username : params.id);
+      return key ? `#/profile/${encodeURIComponent(key)}` : "#/profile";
+    }
+    case "edit-profile": return "#/edit-profile";
+    case "post": return `#/post/${encodeURIComponent(params.id || "")}`;
+    default: return `#/${viewName}`;
+  }
+}
+
+function parseRoute(hash = window.location.hash) {
+  const raw = String(hash || "");
+  // Supabase auth links put tokens in the fragment — never treat as a route.
+  if (!raw || raw === "#" || raw === "#/") return { view: "home", params: {}, path: "#/home" };
+  if (!raw.startsWith("#/")) return null;
+  const [pathPart, queryPart = ""] = raw.slice(2).split("?");
+  const segments = pathPart.split("/").filter(Boolean).map((part) => {
+    try { return decodeURIComponent(part); } catch { return part; }
+  });
+  const query = new URLSearchParams(queryPart);
+  const [head, arg] = segments;
+  switch (head) {
+    case "home": return { view: "home", params: {}, path: "#/home" };
+    case "friends": return { view: "friends", params: {}, path: "#/friends" };
+    case "search": {
+      const q = query.get("q") || "";
+      return { view: "search", params: { q }, path: routePathFor("search", { q }) };
+    }
+    case "inbox":
+      return arg
+        ? { view: "chat", params: { id: arg }, path: routePathFor("chat", { id: arg }) }
+        : { view: "inbox", params: {}, path: "#/inbox" };
+    case "chat":
+      return arg
+        ? { view: "chat", params: { id: arg }, path: routePathFor("chat", { id: arg }) }
+        : { view: "not-found", params: {}, path: raw };
+    case "notifications": return { view: "notifications", params: {}, path: "#/notifications" };
+    case "profile":
+      return arg
+        ? { view: "profile", params: { username: arg }, path: routePathFor("profile", { username: arg }) }
+        : { view: "profile", params: {}, path: "#/profile" };
+    case "edit-profile": return { view: "edit-profile", params: {}, path: "#/edit-profile" };
+    case "post":
+      return arg
+        ? { view: "post", params: { id: arg }, path: routePathFor("post", { id: arg }) }
+        : { view: "not-found", params: {}, path: raw };
+    default:
+      return { view: "not-found", params: {}, path: raw };
+  }
+}
+
+function closeMenus() {
+  const menu = document.getElementById("user-menu");
+  const menuButton = document.getElementById("user-menu-button");
+  if (menu) menu.hidden = true;
+  if (menuButton) menuButton.setAttribute("aria-expanded", "false");
+  const drawer = document.getElementById("menu-drawer");
+  const backdrop = document.getElementById("drawer-backdrop");
+  const menuBtn = document.getElementById("menu-button");
+  if (drawer) {
+    drawer.classList.remove("open");
+    drawer.setAttribute("aria-hidden", "true");
+  }
+  if (backdrop) backdrop.hidden = true;
+  if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
+  document.body.classList.remove("drawer-open");
+}
+
+function updateShellProfile() {
   if (!currentProfile) return;
+  const set = (id, html) => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = html;
+  };
+  const setText = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  set("topbar-profile", avatarHtml(currentProfile));
+  set("user-menu-avatar", avatarHtml(currentProfile));
+  set("drawer-avatar", avatarHtml(currentProfile));
+  setText("topbar-name", currentProfile.display_name.split(" ")[0]);
+  setText("user-menu-display-name", currentProfile.display_name);
+  setText("user-menu-username", `@${currentProfile.username}`);
+  setText("drawer-display-name", currentProfile.display_name);
+  setText("drawer-username", `@${currentProfile.username}`);
+}
+
+async function navigate(viewName, params = {}, options = {}) {
+  if (!currentProfile) {
+    pendingRoute = { view: viewName, params };
+    return;
+  }
+  const path = options.path || routePathFor(viewName, params);
+  const sameRoute = path === currentRoutePath && currentView === viewName;
   currentView = viewName;
   currentParams = params;
+  currentRoutePath = path;
+  closeMenus();
   if (viewName !== "chat") {
     clearInterval(chatPollTimer);
     chatPollTimer = null;
   }
+  document.body.dataset.page = viewName;
+  viewEl.dataset.page = viewName;
+  document.title = `${PAGE_TITLES[viewName] || "Mamar Tong"} · Mamar Tong`;
   document.querySelectorAll("[data-nav]").forEach((el) => {
     const target = el.dataset.nav;
     const active =
       target === viewName ||
       (target === "inbox" && viewName === "chat") ||
-      (target === "profile" && viewName === "edit-profile");
-    el.classList.toggle("active", active);
+      (target === "profile" && viewName === "edit-profile" && el.closest(".menu-bar, .sidebar, .bottom-nav"));
+    el.classList.toggle("active", Boolean(active));
+    if (active) el.setAttribute("aria-current", "page");
+    else el.removeAttribute("aria-current");
   });
-  window.scrollTo(0, 0);
+  if (!options.fromHash && window.location.hash !== path) {
+    if (options.replace) history.replaceState(null, "", path);
+    else history.pushState(null, "", path);
+  }
+  if (!sameRoute && viewName !== "chat") window.scrollTo(0, 0);
   try {
     await RENDERERS[viewName](params);
+    initAutoGrow(viewEl);
   } catch (error) {
     console.error(error);
     viewEl.innerHTML = `${pageHeadHtml("Something went wrong")}
@@ -1225,12 +1542,30 @@ async function navigate(viewName, params = {}) {
   refreshBadges();
 }
 
-function setBadge(id, count) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.hidden = !count;
-  el.style.display = count ? "" : "none";
-  el.textContent = count > 99 ? "99+" : String(count);
+window.addEventListener("hashchange", () => {
+  const route = parseRoute();
+  if (!route) return;
+  if (!currentProfile) {
+    pendingRoute = route;
+    return;
+  }
+  if (route.path === currentRoutePath && route.view === currentView) return;
+  navigate(route.view, route.params, { fromHash: true, path: route.path });
+});
+
+function setBadge(kind, count) {
+  document.querySelectorAll(`[data-badge="${kind}"]`).forEach((el) => {
+    el.hidden = !count;
+    el.style.display = count ? "" : "none";
+    el.textContent = count > 99 ? "99+" : String(count);
+  });
+  // Back-compat with the old single ids, if present.
+  const legacy = document.getElementById(
+    kind === "inbox" ? "inbox-badge" : "notifications-badge");
+  if (legacy && !legacy.dataset.badge) {
+    legacy.hidden = !count;
+    legacy.textContent = count > 99 ? "99+" : String(count);
+  }
 }
 
 async function refreshBadges() {
@@ -1240,12 +1575,11 @@ async function refreshBadges() {
       .from("notifications")
       .select("id", { count: "exact", head: true })
       .eq("is_read", false);
-    setBadge("notifications-badge", count || 0);
+    setBadge("notifications", count || 0);
 
     const conversations = await loadConversations();
     const unread = conversations.reduce((sum, c) => sum + c.unread, 0);
-    setBadge("inbox-badge", unread);
-    setBadge("inbox-badge-mobile", unread);
+setBadge("inbox", unread);
   } catch (error) {
     console.warn("Badge refresh failed", error);
   }
@@ -1271,6 +1605,14 @@ function subscribeRealtime() {
         }
       })
     .on("postgres_changes",
+      { event: "UPDATE", schema: "public", table: "conversation_members" },
+      (payload) => {
+        if (currentView === "chat" &&
+            payload.new.conversation_id === currentParams.id) {
+          loadChatMessages(currentParams.id, currentChatIsGroup).catch(() => {});
+        }
+      })
+    .on("postgres_changes",
       { event: "INSERT", schema: "public", table: "notifications" },
       () => {
         refreshBadges();
@@ -1292,6 +1634,9 @@ async function handleSession(session) {
   if (!session || !session.user) {
     currentUser = null;
     currentProfile = null;
+    document.title = "Mamar Tong — Our own Adda place";
+    delete document.body.dataset.page;
+    closeMenus();
     if (realtimeChannel && db) {
       db.removeChannel(realtimeChannel);
       realtimeChannel = null;
@@ -1325,10 +1670,13 @@ async function handleSession(session) {
   authEl.hidden = true;
   authEl.innerHTML = "";
   appEl.hidden = false;
-  document.getElementById("topbar-profile").innerHTML = avatarHtml(profile);
+  updateShellProfile();
   subscribeRealtime();
-  if (isNewUser) {
-    await navigate("home");
+  if (isNewUser || appEl.hidden) {
+    const route = pendingRoute || parseRoute() || { view: "home", params: {} };
+    pendingRoute = null;
+    await navigate(route.view, route.params,
+      { replace: true, path: route.path || routePathFor(route.view, route.params) });
   }
   refreshBadges();
 }
@@ -1337,6 +1685,7 @@ async function init() {
   if (window.location.hash.includes("type=recovery")) {
     passwordRecovery = true;
   }
+  pendingRoute = parseRoute();
   if (!CONFIGURED) {
     const banner = document.getElementById("setup-banner");
     banner.hidden = false;
@@ -1382,9 +1731,9 @@ async function loadComments(postId) {
       return `<div class="comment">
         ${avatarHtml(author, "sm")}
         <div class="comment-body">
-          <strong>${esc(author ? author.display_name : "Former member")}</strong>
+          <strong class="truncate-inline" title="${esc(author ? author.display_name : "Former member")}">${esc(author ? author.display_name : "Former member")}</strong>
           <span class="post-meta">@${esc(author ? author.username : "unknown")} · ${esc(timeAgo(comment.created_at))}</span>
-          <div>${esc(comment.content)}</div>
+          <div class="comment-content">${esc(comment.content)}</div>
         </div>
         ${comment.author_id === currentUser.id
           ? `<button type="button" class="btn btn-small btn-ghost btn-icon-only" data-action="delete-comment"
@@ -1395,8 +1744,9 @@ async function loadComments(postId) {
     }).join("") || `<p class="post-meta">No comments yet. Be the first.</p>`}
     <form class="comment-form" data-post="${esc(postId)}">
       <label class="visually-hidden" for="comment-input-${esc(postId)}">Write a comment</label>
-      <input id="comment-input-${esc(postId)}" type="text" maxlength="2000"
-        placeholder="Write a comment…" autocomplete="off" enterkeyhint="send">
+      <textarea id="comment-input-${esc(postId)}" class="auto-grow comment-input" rows="1"
+        data-max-height="140" maxlength="2000"
+        placeholder="Write a comment…" autocomplete="off" enterkeyhint="send"></textarea>
       <button type="submit" class="btn btn-small btn-primary">${icon("send", "icon icon-sm")} Comment</button>
     </form>`;
 }
@@ -1407,7 +1757,7 @@ function openShareModal(postId, originalVisibility) {
     <form id="share-form" data-post="${esc(postId)}">
       <div class="field">
         <label for="share-caption">Add your words (optional)</label>
-        <textarea id="share-caption" maxlength="5000" rows="3"
+        <textarea id="share-caption" class="auto-grow" data-max-height="200" maxlength="5000" rows="2"
           placeholder="Say something about this post…"></textarea>
       </div>
       <div class="field">
@@ -1453,7 +1803,7 @@ async function openEditPostModal(postId) {
     <form id="edit-post-form" data-post="${esc(post.id)}" data-shared="${isShared ? "1" : ""}">
       <div class="field">
         <label for="edit-post-content">${isShared ? "Your words about this share" : "Post"}</label>
-        <textarea id="edit-post-content" maxlength="5000" rows="5"
+        <textarea id="edit-post-content" class="auto-grow" data-max-height="260" maxlength="5000" rows="2"
           placeholder="${isShared ? "Say something about this post…" : "What's on your mind?"}">${esc(post.content)}</textarea>
       </div>
       <div class="field">
@@ -1476,6 +1826,49 @@ async function openEditPostModal(postId) {
 /* ---------------- Click actions ---------------- */
 
 document.addEventListener("click", async (event) => {
+  const menuButton = event.target.closest("#menu-button");
+  if (menuButton) {
+    const drawer = document.getElementById("menu-drawer");
+    const backdrop = document.getElementById("drawer-backdrop");
+    const opening = !drawer.classList.contains("open");
+    closeMenus();
+    if (opening) {
+      drawer.classList.add("open");
+      drawer.setAttribute("aria-hidden", "false");
+      backdrop.hidden = false;
+      menuButton.setAttribute("aria-expanded", "true");
+      document.body.classList.add("drawer-open");
+      const first = drawer.querySelector("a, button");
+      if (first) first.focus();
+    }
+    return;
+  }
+  if (event.target.closest("#drawer-close") ||
+      event.target.id === "drawer-backdrop") {
+    closeMenus();
+    return;
+  }
+  const userMenuButton = event.target.closest("#user-menu-button");
+  if (userMenuButton) {
+    const menu = document.getElementById("user-menu");
+    const opening = menu.hidden;
+    closeMenus();
+    if (opening) {
+      menu.hidden = false;
+      userMenuButton.setAttribute("aria-expanded", "true");
+    }
+    return;
+  }
+  if (!event.target.closest(".user-menu-wrap")) {
+    const menu = document.getElementById("user-menu");
+    if (menu && !menu.hidden) closeMenus();
+  }
+  if (event.target.closest(".js-logout")) {
+    closeMenus();
+    if (db) await db.auth.signOut();
+    return;
+  }
+
   const closeBtn = event.target.closest("[data-close-modal-button]");
   if (closeBtn) { closeModal(); return; }
   if (event.target.classList && event.target.classList.contains("modal-backdrop")) {
@@ -1488,6 +1881,8 @@ document.addEventListener("click", async (event) => {
 
   const navBtn = event.target.closest("[data-nav]");
   if (navBtn && currentProfile) {
+    event.preventDefault();
+    closeMenus();
     navigate(navBtn.dataset.nav);
     return;
   }
@@ -1531,7 +1926,8 @@ document.addEventListener("click", async (event) => {
         break;
 
       case "open-profile":
-        navigate("profile", { id });
+        navigate("profile", btn.dataset.username
+          ? { username: btn.dataset.username } : { id });
         break;
 
       case "edit-profile":
@@ -1657,6 +2053,7 @@ document.addEventListener("click", async (event) => {
         break;
 
       case "open-conversation":
+        event.preventDefault();
         navigate("chat", { id });
         break;
 
@@ -1745,8 +2142,25 @@ document.addEventListener("click", async (event) => {
   }
 });
 
-document.getElementById("logout-button").addEventListener("click", async () => {
-  if (db) await db.auth.signOut();
+document.addEventListener("input", (event) => {
+  if (event.target.matches && event.target.matches("textarea.auto-grow")) {
+    autoGrow(event.target);
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    closeMenus();
+    closeModal();
+    return;
+  }
+  const el = event.target;
+  if (event.key === "Enter" && !event.shiftKey && el.matches &&
+      el.matches("#chat-input, .comment-input")) {
+    event.preventDefault();
+    const form = el.closest("form");
+    if (form) form.requestSubmit();
+  }
 });
 
 document.getElementById("header-search").addEventListener("submit", (event) => {
@@ -1911,6 +2325,7 @@ document.addEventListener("submit", async (event) => {
         author_id: currentUser.id, content, visibility,
       });
       if (error) throw error;
+      resetTextBox(document.getElementById("composer-text"));
       toast("Posted.");
       navigate("home");
     }
@@ -1918,7 +2333,7 @@ document.addEventListener("submit", async (event) => {
     else if (form.classList.contains("comment-form")) {
       event.preventDefault();
       const postId = form.dataset.post;
-      const input = form.querySelector("input");
+      const input = form.querySelector("textarea");
       const content = input.value.trim();
       if (!content) return;
       setBusy(true);
@@ -1998,18 +2413,49 @@ document.addEventListener("submit", async (event) => {
       const input = document.getElementById("chat-input");
       const content = input.value.trim();
       if (!content) return;
-      setBusy(true);
+      const conversationId = form.dataset.conversation;
+      // Optimistic bubble with a Sending… status, replaced on reload.
+      const box = document.getElementById("chat-messages");
+      let pendingEl = null;
+      if (box) {
+        const empty = box.querySelector(".empty-state");
+        if (empty) empty.remove();
+        const temp = {
+          id: `pending-${Date.now()}`,
+          sender_id: currentUser.id,
+          content,
+          created_at: new Date().toISOString(),
+          pending: true,
+        };
+        const wrap = document.createElement("div");
+        wrap.innerHTML = messagesHtml([temp], currentChatProfiles,
+          currentChatIsGroup, currentChatMembers);
+        pendingEl = wrap.firstElementChild;
+        if (pendingEl) {
+          pendingEl.classList.add("pending-message");
+          box.appendChild(pendingEl);
+          box.scrollTop = box.scrollHeight;
+        }
+      }
+      resetTextBox(input);
+      input.focus();
       const { error } = await db.from("messages").insert({
-        conversation_id: form.dataset.conversation,
+        conversation_id: conversationId,
         sender_id: currentUser.id,
         content,
       });
-      if (error) throw error;
-      input.value = "";
-      setBusy(false);
-      input.focus();
-      await loadChatMessages(form.dataset.conversation, currentChatIsGroup);
-      await db.rpc("mark_conversation_read", { conv_id: form.dataset.conversation });
+      if (error) {
+        if (pendingEl) pendingEl.remove();
+        input.value = content;
+        autoGrow(input);
+        throw error;
+      }
+      if (pendingEl) pendingEl.remove();
+      chatRenderSignature = "";
+      await loadChatMessages(conversationId, currentChatIsGroup,
+        { force: true, scrollToLatest: true });
+      await db.rpc("mark_conversation_read", { conv_id: conversationId });
+      refreshBadges();
     }
 
     else if (form.id === "edit-profile-form") {
@@ -2039,7 +2485,7 @@ document.addEventListener("submit", async (event) => {
       if (error) throw error;
       currentProfile = data;
       profileCache.set(data.id, data);
-      document.getElementById("topbar-profile").innerHTML = avatarHtml(data);
+      updateShellProfile();
       toast("Profile saved.");
       navigate("profile");
     }

@@ -100,10 +100,16 @@ create table if not exists public.conversations (
 create table if not exists public.conversation_members (
   conversation_id uuid not null references public.conversations (id) on delete cascade,
   user_id         uuid not null references public.profiles (id) on delete cascade,
-  joined_at       timestamptz not null default now(),
-  last_read_at    timestamptz not null default now(),
+  joined_at         timestamptz not null default now(),
+  last_read_at      timestamptz not null default now(),
+  -- Set when the member's device loads the inbox / opens the chat.
+  -- Powers the Delivered tick (Seen uses last_read_at).
+  last_delivered_at timestamptz,
   primary key (conversation_id, user_id)
 );
+
+alter table public.conversation_members
+  add column if not exists last_delivered_at timestamptz;
 
 create index if not exists conversation_members_user_idx
   on public.conversation_members (user_id);
@@ -743,6 +749,23 @@ begin
 end;
 $$;
 
+create or replace function public.mark_conversation_delivered(conv_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Not signed in';
+  end if;
+  update public.conversation_members
+     set last_delivered_at = now()
+   where conversation_id = conv_id
+     and user_id = auth.uid();
+end;
+$$;
+
 create or replace function public.mark_notification_read(notification_id uuid)
 returns void
 language plpgsql
@@ -985,6 +1008,7 @@ revoke execute on function public.create_group_conversation(text, uuid[]) from p
 revoke execute on function public.add_group_member(uuid, uuid) from public, anon;
 revoke execute on function public.leave_conversation(uuid) from public, anon;
 revoke execute on function public.mark_conversation_read(uuid) from public, anon;
+revoke execute on function public.mark_conversation_delivered(uuid) from public, anon;
 revoke execute on function public.mark_notification_read(uuid) from public, anon;
 revoke execute on function public.mark_all_notifications_read() from public, anon;
 
@@ -994,6 +1018,7 @@ grant execute on function public.create_group_conversation(text, uuid[]) to auth
 grant execute on function public.add_group_member(uuid, uuid) to authenticated;
 grant execute on function public.leave_conversation(uuid) to authenticated;
 grant execute on function public.mark_conversation_read(uuid) to authenticated;
+grant execute on function public.mark_conversation_delivered(uuid) to authenticated;
 grant execute on function public.mark_notification_read(uuid) to authenticated;
 grant execute on function public.mark_all_notifications_read() to authenticated;
 
@@ -1027,6 +1052,10 @@ begin
     end;
     begin
       alter publication supabase_realtime add table public.posts;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.conversation_members;
     exception when duplicate_object then null;
     end;
   end if;
