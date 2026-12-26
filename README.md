@@ -92,6 +92,51 @@ website address.
 
 ---
 
+## Part A2 — Turn on "log in with username" (~5 minutes)
+
+Members can log in with their **email or their @username**, plus their
+password. Email login works straight away. Username login needs one small
+server piece, because Supabase itself only signs people in by email — and
+looking up "which email belongs to this username?" in the browser would
+leak everyone's email address. So that lookup happens inside a Supabase
+**Edge Function** that returns only a login session, never an email.
+
+1. In Supabase, open **Edge Functions** in the left sidebar.
+2. Click **Deploy a new function** and choose **Via Editor**.
+3. Name the function exactly: `username-login`
+4. Delete the example code, open
+   `supabase/functions/username-login/index.ts` from this folder, copy
+   **all** of it, and paste it into the editor.
+5. **Turn OFF JWT verification** for this function. In the editor/deploy
+   options this is the **"Verify JWT with legacy secret"** switch (in some
+   layouts just **JWT verification**) — it must be **off**, because people
+   calling this function are logging in and do not have a session yet.
+   The function checks the username and password itself.
+6. Click **Deploy**.
+
+That is all — no keys to paste. Supabase gives the function its keys
+automatically, and the secret key stays on the server. **Never** copy the
+`service_role` / secret key into the function code, the website, or GitHub.
+
+Good to know:
+- Wrong username and wrong password give the **same** error message, so
+  nobody can use this to check which usernames exist or learn anyone's
+  email address.
+- Supabase Auth's own rate limits still apply to password tries. If abuse
+  ever shows up, lower them under **Authentication → Rate Limits**, and see
+  the captcha note in Part A.
+- Username login works once an account's email is confirmed and its
+  profile exists. Before that, log in with email.
+- If you skip this part, everything else still works — the site will tell
+  people who try a username to log in with their email for now.
+
+**Test it:** log out, then log in typing only your **username** (no `@`
+needed, though `@username` also works) and your password. Then log out and
+try a wrong password — you should see "Username or password is not
+correct." Finally, log in with your email to confirm that still works too.
+
+---
+
 ## Part B — Put the website on GitHub (~10 minutes)
 
 1. If you do not have one yet, create a free account at
@@ -140,7 +185,7 @@ website address.
    (If you see that banner, `js/config.js` still has placeholder text or the
    updated file was not uploaded.)
 3. **Sign up** with your name, a username, your email, and a password.
-   Confirm your email if Supabase sends a link, then log in.
+   Confirm your email if Supabase sends a link, then log in — with your email, and (once Part A2 is done) with your username too.
 4. Make your first post. Then, to really test it, ask a friend to join (or
    sign up a second account with another email) and check together:
    - friend request → accept,
@@ -156,8 +201,8 @@ Share your website address anywhere — Messenger, WhatsApp, Facebook:
 > add me as a friend, post something, and find me in the Inbox:
 > https://YOUR-GITHUB-USERNAME.github.io/mamar-tong/
 
-Anyone with the link can create an account with email + password. There is
-nothing to install.
+Anyone with the link can create an account, then log in with their email
+or username + password. There is nothing to install.
 
 ---
 
@@ -197,6 +242,8 @@ nothing to install.
 | Confirmation link opens the wrong page | The Site URL / Redirect URLs in Part C are missing or wrong. |
 | GitHub Pages shows 404 | Wait a few minutes after first publishing; check Settings → Pages is set to **Deploy from a branch**, branch **main**, folder **/ (root)**, and that `index.html` is in the repository root. |
 | "Username already taken" | Someone (maybe you, in a test) already has it. Pick another. |
+| Username login says "not set up yet" | The `username-login` Edge Function is not deployed yet — do Part A2. Email login works meanwhile. |
+| Username login fails but email login works | Check the function name is exactly `username-login` and JWT verification is **off** for it (Part A2), and that the account's email is confirmed. |
 | Login suddenly fails for everyone | The free Supabase project may have paused — restore it in the Supabase dashboard. |
 
 ## What's in this folder
@@ -209,5 +256,7 @@ js/config.js                ← YOUR Supabase URL + anon key go here
 js/config.example.js        Template showing the same two values
 assets/logo.svg             The Mamar Tong tea-stall logo
 supabase/schema.sql         Database tables + security rules (run once)
+supabase/functions/username-login/index.ts
+                            Server piece for log-in-with-username (Part A2)
 .env.example                Reminder of the config values (not used at runtime)
 ```

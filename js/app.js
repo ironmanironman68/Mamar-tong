@@ -135,7 +135,7 @@ function friendlyError(error) {
     return "That username is already taken. Try another one.";
   }
   if (/invalid login credentials/i.test(msg)) {
-    return "Email or password is not correct.";
+    return "Email/username or password is not correct.";
   }
   if (/email not confirmed/i.test(msg)) {
     return "Please confirm your email first — check your inbox for the confirmation link.";
@@ -993,8 +993,10 @@ function renderAuth(mode = "login", error = "", ok = "") {
   const loginForm = `
     <form id="login-form">
       <div class="field">
-        <label for="login-email">Email</label>
-        <input id="login-email" type="email" autocomplete="email" required ${disabled}>
+        <label for="login-identifier">Email or username</label>
+        <input id="login-identifier" type="text" autocomplete="username"
+          placeholder="you@example.com or your_username" required ${disabled}>
+        <div class="hint">Log in with your email address, or with your @username.</div>
       </div>
       <div class="field">
         <label for="login-password">Password</label>
@@ -1363,10 +1365,17 @@ document.addEventListener("click", async (event) => {
   try {
     switch (action) {
       case "forgot-password": {
-        const emailInput = document.getElementById("login-email");
+        const emailInput = document.getElementById("login-identifier");
         const email = emailInput ? emailInput.value.trim() : "";
         if (!email) {
           toast("Type your email above first, then tap Forgot your password.", true);
+          if (emailInput) emailInput.focus();
+          break;
+        }
+        if (!email.includes("@")) {
+          // A username was typed. Reset links go by email, and we never
+          // reveal which email belongs to a username.
+          toast("Password reset works by email — type your email address above (not your username), then tap Forgot your password.", true);
           if (emailInput) emailInput.focus();
           break;
         }
@@ -1607,6 +1616,58 @@ document.getElementById("header-search").addEventListener("submit", (event) => {
   navigate("search", { q });
 });
 
+/* Log in with a username. Supabase Auth only accepts email + password, and
+   looking up a username's email in the browser would leak everyone's email
+   address, so the lookup happens inside the "username-login" Edge Function
+   (supabase/functions/username-login), which returns only a session. */
+async function signInWithUsername(username, password) {
+  let response;
+  try {
+    response = await fetch(
+      `${CONFIG.SUPABASE_URL}/functions/v1/username-login`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: CONFIG.SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${CONFIG.SUPABASE_ANON_KEY}`,
+        },
+        body: JSON.stringify({ username, password }),
+      });
+  } catch {
+    throw new Error(
+      "Could not reach the login service. Check your connection, or log in with your email.");
+  }
+
+  const data = await response.json().catch(() => null);
+
+  if (response.status === 404) {
+    // The Edge Function has not been deployed yet (see README Part A2).
+    throw new Error(
+      "Username login is not set up yet — log in with your email for now.");
+  }
+  if (data && data.error === "email_not_confirmed") {
+    throw new Error("Email not confirmed");
+  }
+  if (!response.ok || !data || !data.access_token || !data.refresh_token) {
+    if (data && data.error === "too_many_attempts") {
+      throw new Error(data.message);
+    }
+    if (data && data.error === "server_error") {
+      throw new Error(data.message);
+    }
+    // Same message for unknown username and wrong password.
+    throw new Error("Username or password is not correct.");
+  }
+
+  const { error } = await db.auth.setSession({
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
+  });
+  if (error) throw error;
+  // handleSession runs via onAuthStateChange.
+}
+
 /* ---------------- Form submissions ---------------- */
 
 document.addEventListener("submit", async (event) => {
@@ -1618,10 +1679,21 @@ document.addEventListener("submit", async (event) => {
     if (form.id === "login-form") {
       event.preventDefault();
       setBusy(true);
-      const email = document.getElementById("login-email").value.trim();
+      const identifier =
+        document.getElementById("login-identifier").value.trim();
       const password = document.getElementById("login-password").value;
-      const { error } = await db.auth.signInWithPassword({ email, password });
-      if (error) throw error;
+      if (identifier.includes("@")) {
+        const { error } = await db.auth.signInWithPassword({
+          email: identifier, password,
+        });
+        if (error) throw error;
+      } else {
+        const username = identifier.replace(/^@/, "").toLowerCase();
+        if (!/^[a-z0-9_]{3,30}$/.test(username)) {
+          throw new Error("Username or password is not correct.");
+        }
+        await signInWithUsername(username, password);
+      }
       // handleSession runs via onAuthStateChange.
     }
 
