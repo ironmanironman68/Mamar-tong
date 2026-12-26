@@ -67,6 +67,49 @@ const REACTIONS = [
   ["haha", "😆", "Haha"],
 ];
 
+
+/* ---------------- Icons (inline SVG, stroke style) ----------------
+   One consistent 24px grid, currentColor, so every button/nav item looks
+   like part of the same set. No emoji as UI icons anywhere. */
+
+const ICON_PATHS = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5"/><path d="M15.5 5.2a3.5 3.5 0 0 1 0 6.6"/><path d="M17.5 15.3c2 .6 3.5 2.2 4 4.7"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.5-4.5"/>',
+  inbox: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
+  bell: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  send: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/>',
+  heart: '<path d="M19 14c1.5-1.5 3-3.3 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3.4 1-4.5 2.5C10.9 4 9.3 3 7.5 3A5.5 5.5 0 0 0 2 8.5c0 2.2 1.5 4 3 5.5l7 7z"/>',
+  comment: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  share: '<path d="M12 15V4"/><path d="m7 8 5-5 5 5"/><path d="M5 13v7h14v-7"/>',
+  back: '<path d="M19 12H5"/><path d="m11 6-6 6 6 6"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  edit: '<path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>',
+  trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m6 6 1 15h10l1-15"/><path d="M10 11v6M14 11v6"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+  pin: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>',
+  userPlus: '<circle cx="10" cy="8" r="3.5"/><path d="M3.5 20c.8-3.2 3.4-5 6.5-5 1.5 0 2.9.4 4 1.2"/><path d="M19 15v6M16 18h6"/>',
+  thumb: '<path d="M7 22V11"/><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.3a2 2 0 0 0 2-1.7l1.2-9a2 2 0 0 0-2-2.3z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/>',
+  smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>',
+  message: '<path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5z"/>',
+};
+
+function icon(name, className = "icon") {
+  const paths = ICON_PATHS[name] || ICON_PATHS.home;
+  return `<svg class="${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+    focusable="false">${paths}</svg>`;
+}
+
+const REACTION_ICONS = { like: "thumb", love: "heart", haha: "smile" };
+
 const viewEl = document.getElementById("view");
 const authEl = document.getElementById("auth-view");
 const appEl = document.getElementById("app-view");
@@ -147,11 +190,23 @@ function friendlyError(error) {
 }
 
 function loadingHtml(text = "Loading…") {
-  return `<div class="loading" role="status">${esc(text)}</div>`;
+  return `<div class="card loading" role="status">
+    <span class="spinner" aria-hidden="true"></span>
+    <span>${esc(text)}</span>
+  </div>`;
 }
 
-function emptyHtml(icon, text) {
-  return `<div class="card empty-state"><span class="big" aria-hidden="true">${icon}</span>${esc(text)}</div>`;
+function emptyHtml(iconName, text, title = "") {
+  return `<div class="card empty-state">
+    <span class="empty-icon" aria-hidden="true">${icon(iconName, "icon icon-lg")}</span>
+    ${title ? `<h2>${esc(title)}</h2>` : ""}
+    <p>${esc(text)}</p>
+  </div>`;
+}
+
+function pageHeadHtml(title, subtitle = "") {
+  return `<div class="page-head"><h1>${esc(title)}</h1>
+    ${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div>`;
 }
 
 function openModal(html) {
@@ -232,21 +287,21 @@ function friendState(friendships, profileId) {
 
 function personActionsHtml(profile, state) {
   const id = esc(profile.id);
-  const messageBtn = `<button type="button" class="btn btn-small" data-action="message-person" data-id="${id}">✉ Message</button>`;
+  const messageBtn = `<button type="button" class="btn btn-small" data-action="message-person" data-id="${id}">${icon("message", "icon icon-sm")} Message</button>`;
   switch (state) {
     case "self":
-      return `<button type="button" class="btn btn-small" data-action="edit-profile">Edit profile</button>`;
+      return `<button type="button" class="btn btn-small" data-action="edit-profile">${icon("edit", "icon icon-sm")} Edit profile</button>`;
     case "friend":
       return `${messageBtn}
         <button type="button" class="btn btn-small btn-ghost" data-action="unfriend" data-id="${id}">Unfriend</button>`;
     case "incoming":
-      return `<button type="button" class="btn btn-small btn-primary" data-action="accept-friend" data-id="${id}">Accept</button>
+      return `<button type="button" class="btn btn-small btn-primary" data-action="accept-friend" data-id="${id}">${icon("check", "icon icon-sm")} Accept</button>
         <button type="button" class="btn btn-small btn-ghost" data-action="decline-friend" data-id="${id}">Decline</button>`;
     case "outgoing":
       return `<span class="post-meta">Request sent</span>
         <button type="button" class="btn btn-small btn-ghost" data-action="cancel-request" data-id="${id}">Cancel</button>`;
     default:
-      return `<button type="button" class="btn btn-small btn-primary" data-action="add-friend" data-id="${id}">Add friend</button>
+      return `<button type="button" class="btn btn-small btn-primary" data-action="add-friend" data-id="${id}">${icon("userPlus", "icon icon-sm")} Add friend</button>
         ${messageBtn}`;
   }
 }
@@ -314,7 +369,9 @@ async function enrichPosts(posts) {
 function postHtml(item) {
   const { post, author, shared, sharedAuthor, counts, myReaction, commentCount } = item;
   const authorName = author ? author.display_name : "Former member";
-  const visibilityLabel = post.visibility === "friends" ? "👥 Friends only" : "🌍 Everyone";
+  const visibilityLabel = post.visibility === "friends"
+    ? `${icon("users", "icon icon-xs")} Friends only`
+    : `${icon("globe", "icon icon-xs")} Everyone`;
   const reactionSummary = REACTIONS
     .filter(([key]) => counts[key])
     .map(([key, emoji]) => `${emoji} ${counts[key]}`)
@@ -340,12 +397,12 @@ function postHtml(item) {
     }
   }
 
-  const reactionButtons = REACTIONS.map(([key, emoji, label]) => `
-    <button type="button" class="btn btn-small ${myReaction === key ? "active" : ""}"
+  const reactionButtons = REACTIONS.map(([key, , label]) => `
+    <button type="button" class="btn btn-small btn-action ${myReaction === key ? "active" : ""}"
       data-action="react" data-id="${esc(post.id)}" data-reaction="${key}"
-      aria-pressed="${myReaction === key}">${emoji} ${label}</button>`).join("");
+      aria-pressed="${myReaction === key}">${icon(REACTION_ICONS[key], "icon icon-sm")} ${label}</button>`).join("");
 
-  return `<article class="card" data-post-card="${esc(post.id)}">
+  return `<article class="card post-card" data-post-card="${esc(post.id)}">
     <div class="post-head">
       ${avatarHtml(author)}
       <div style="flex:1;min-width:0">
@@ -353,7 +410,7 @@ function postHtml(item) {
         <div class="post-meta">@${esc(author ? author.username : "unknown")} · ${esc(timeAgo(post.created_at))} · ${visibilityLabel}</div>
       </div>
       ${post.author_id === currentUser.id
-        ? `<button type="button" class="btn btn-small btn-ghost" data-action="delete-post" data-id="${esc(post.id)}">Delete</button>`
+        ? `<button type="button" class="btn btn-small btn-ghost btn-icon-only" data-action="delete-post" data-id="${esc(post.id)}" aria-label="Delete post" title="Delete post">${icon("trash", "icon icon-sm")}</button>`
         : ""}
     </div>
     ${post.content ? `<p class="post-content">${esc(post.content)}</p>` : ""}
@@ -361,36 +418,47 @@ function postHtml(item) {
     ${reactionSummary ? `<div class="reaction-counts">${esc(reactionSummary)}</div>` : ""}
     <div class="post-actions">
       ${reactionButtons}
-      <button type="button" class="btn btn-small" data-action="toggle-comments" data-id="${esc(post.id)}">
-        💬 Comments${commentCount ? ` (${commentCount})` : ""}
+      <button type="button" class="btn btn-small btn-action" data-action="toggle-comments" data-id="${esc(post.id)}">
+        ${icon("comment", "icon icon-sm")} Comments${commentCount ? ` (${commentCount})` : ""}
       </button>
-      <button type="button" class="btn btn-small" data-action="share-post" data-id="${esc(post.id)}"
-        data-visibility="${esc(post.visibility)}">↗ Share</button>
+      <button type="button" class="btn btn-small btn-action" data-action="share-post" data-id="${esc(post.id)}"
+        data-visibility="${esc(post.visibility)}">${icon("share", "icon icon-sm")} Share</button>
     </div>
     <div class="comments" id="comments-${esc(post.id)}" hidden></div>
   </article>`;
 }
 
-async function postsListHtml(posts, emptyText) {
-  if (!posts.length) return emptyHtml("🍵", emptyText);
+async function postsListHtml(posts, emptyText, emptyTitle = "") {
+  if (!posts.length) {
+    return `<div class="card empty-state">
+      <img class="empty-logo" src="assets/logo.svg" alt="" aria-hidden="true">
+      ${emptyTitle ? `<h2>${esc(emptyTitle)}</h2>` : ""}
+      <p>${esc(emptyText)}</p>
+    </div>`;
+  }
   const enriched = await enrichPosts(posts);
   return enriched.map(postHtml).join("");
 }
 
 function composerHtml() {
-  return `<section class="card composer">
+  const firstName = currentProfile.display_name.split(" ")[0];
+  return `<section class="card composer" aria-label="Write a post">
     <form id="composer-form">
-      <label class="visually-hidden" for="composer-text">Write a post</label>
-      <textarea id="composer-text" maxlength="5000"
-        placeholder="What's on your mind, ${esc(currentProfile.display_name.split(" ")[0])}?"></textarea>
+      <div class="composer-top">
+        ${avatarHtml(currentProfile)}
+        <label class="visually-hidden" for="composer-text">Write a post</label>
+        <textarea id="composer-text" maxlength="5000" rows="2"
+          placeholder="What's on your mind, ${esc(firstName)}?"></textarea>
+      </div>
       <div class="composer-row">
-        <label for="composer-visibility">Who can see this?</label>
+        <label class="visibility-label" for="composer-visibility">
+          ${icon("globe", "icon icon-sm")} Who can see this?</label>
         <select id="composer-visibility">
-          <option value="everyone">🌍 Everyone on Mamar Tong</option>
-          <option value="friends">👥 Friends only</option>
+          <option value="everyone">Everyone on Mamar Tong</option>
+          <option value="friends">Friends only</option>
         </select>
         <span class="spacer"></span>
-        <button type="submit" class="btn btn-primary">Post</button>
+        <button type="submit" class="btn btn-primary">${icon("send", "icon icon-sm")} Post</button>
       </div>
     </form>
   </section>`;
@@ -399,7 +467,8 @@ function composerHtml() {
 /* ---------------- Views: Home, Friends, Search ---------------- */
 
 async function renderHome() {
-  viewEl.innerHTML = `<h1>Home</h1>${composerHtml()}<div id="feed">${loadingHtml("Loading your feed…")}</div>`;
+  viewEl.innerHTML = `${pageHeadHtml("Home", "Cha gorom, adda jomuk — see what your people are sharing.")}
+    ${composerHtml()}<div id="feed">${loadingHtml("Loading your feed…")}</div>`;
   const { data, error } = await db
     .from("posts").select("*").order("created_at", { ascending: false }).limit(50);
   if (error) throw error;
@@ -407,13 +476,14 @@ async function renderHome() {
   if (feed && currentView === "home") {
     feed.innerHTML = await postsListHtml(
       data || [],
-      "No posts yet. Write the first one above, then invite your friends to Mamar Tong."
+      "Write the first one above, then invite your friends to Mamar Tong.",
+      "No posts yet"
     );
   }
 }
 
 async function renderFriends() {
-  viewEl.innerHTML = `<h1>Friends</h1>${loadingHtml("Loading people…")}`;
+  viewEl.innerHTML = `${pageHeadHtml("Friends", "Your people on Mamar Tong.")}${loadingHtml("Loading people…")}`;
   const friendships = await loadFriendships();
   const { data: people, error } = await db
     .from("profiles").select("*").neq("id", currentUser.id)
@@ -437,7 +507,7 @@ async function renderFriends() {
     </section>`;
 
   if (currentView !== "friends") return;
-  viewEl.innerHTML = `<h1>Friends</h1>
+  viewEl.innerHTML = `${pageHeadHtml("Friends", "Your people on Mamar Tong.")}
     ${incoming.length ? section("Friend requests", incoming, "") : ""}
     ${section(`Your friends (${friends.length})`, friends,
       "No friends yet. Send a request below, or search for people.")}
@@ -449,7 +519,7 @@ async function renderFriends() {
 
 async function renderSearch(params = {}) {
   const query = (params.q || "").trim();
-  viewEl.innerHTML = `<h1>Search</h1>
+  viewEl.innerHTML = `${pageHeadHtml("Search", "Find people and posts.")}
     <section class="card">
       <form id="search-form" role="search">
         <label for="search-input">Search people and posts</label>
@@ -457,7 +527,7 @@ async function renderSearch(params = {}) {
           <input id="search-input" type="search" value="${esc(query)}"
             placeholder="Try a name, @username, hometown, or a word from a post"
             autocomplete="off" enterkeyhint="search" style="flex:1">
-          <button type="submit" class="btn btn-primary">Search</button>
+          <button type="submit" class="btn btn-primary">${icon("search", "icon icon-sm")} Search</button>
         </div>
       </form>
     </section>
@@ -537,7 +607,7 @@ function notificationText(notification, actor) {
 }
 
 async function renderNotifications() {
-  viewEl.innerHTML = `<h1>Notifications</h1>${loadingHtml("Loading notifications…")}`;
+  viewEl.innerHTML = `${pageHeadHtml("Notifications")}${loadingHtml("Loading notifications…")}`;
   const { data, error } = await db
     .from("notifications").select("*")
     .order("created_at", { ascending: false }).limit(50);
@@ -546,15 +616,15 @@ async function renderNotifications() {
   if (currentView !== "notifications") return;
 
   if (!(data || []).length) {
-    viewEl.innerHTML = `<h1>Notifications</h1>${emptyHtml("🔔", "Nothing yet. Friend requests, comments, reactions and messages will show up here.")}`;
+    viewEl.innerHTML = `${pageHeadHtml("Notifications")}${emptyHtml("bell", "Nothing yet. Friend requests, comments, reactions and messages will show up here.")}`;
     return;
   }
 
-  viewEl.innerHTML = `<h1>Notifications</h1>
+  viewEl.innerHTML = `${pageHeadHtml("Notifications")}
     <section class="card">
       <div class="composer-row" style="margin:0 0 8px">
         <span class="spacer"></span>
-        <button type="button" class="btn btn-small" data-action="mark-all-notifications">Mark all as read</button>
+        <button type="button" class="btn btn-small" data-action="mark-all-notifications">${icon("check", "icon icon-sm")} Mark all as read</button>
       </div>
       ${data.map((n) => {
         const actor = actors.get(n.actor_id);
@@ -575,13 +645,13 @@ async function renderNotifications() {
 }
 
 async function renderSinglePost(postId) {
-  viewEl.innerHTML = `<h1>Post</h1>${loadingHtml("Loading post…")}`;
+  viewEl.innerHTML = `${pageHeadHtml("Post")}${loadingHtml("Loading post…")}`;
   const { data, error } = await db.from("posts").select("*").eq("id", postId).maybeSingle();
   if (error) throw error;
   if (currentView !== "post") return;
-  viewEl.innerHTML = `<h1>Post</h1>
+  viewEl.innerHTML = `${pageHeadHtml("Post")}
     ${data ? await postsListHtml([data], "")
-           : emptyHtml("🔒", "This post is not available to you. It may be friends-only or deleted.")}`;
+           : emptyHtml("lock", "This post is not available to you. It may be friends-only or deleted.")}`;
 }
 
 /* ---------------- Views: Profile ---------------- */
@@ -591,7 +661,7 @@ async function renderProfile(params = {}) {
   viewEl.innerHTML = loadingHtml("Loading profile…");
   const profile = await fetchProfile(profileId);
   if (!profile) {
-    viewEl.innerHTML = emptyHtml("👤", "This profile could not be found.");
+    viewEl.innerHTML = emptyHtml("user", "This profile could not be found.", "Profile not found");
     return;
   }
   const friendships = await loadFriendships();
@@ -624,10 +694,10 @@ async function renderProfile(params = {}) {
       </div>
       ${profile.bio ? `<p class="profile-bio">${esc(profile.bio)}</p>` : ""}
       <p class="profile-facts">
-        ${profile.hometown ? `📍 ${esc(profile.hometown)} · ` : ""}
+        ${profile.hometown ? `${icon("pin", "icon icon-xs")} ${esc(profile.hometown)} · ` : ""}
         Joined ${esc(new Date(profile.created_at).toLocaleDateString(undefined, { month: "long", year: "numeric" }))}
       </p>
-      ${isSelf ? `<hr><button type="button" class="btn" data-action="logout">Log out</button>` : ""}
+      ${isSelf ? `<hr><button type="button" class="btn" data-action="logout">${icon("logout", "icon icon-sm")} Log out</button>` : ""}
     </section>
     ${friendsHtml}
     <h2 style="margin:18px 0 12px">${isSelf ? "Your posts" : `Posts by ${esc(profile.display_name.split(" ")[0])}`}</h2>
@@ -653,7 +723,7 @@ function colorName(hex) {
 
 function renderEditProfile() {
   const p = currentProfile;
-  viewEl.innerHTML = `<h1>Edit profile</h1>
+  viewEl.innerHTML = `${pageHeadHtml("Edit profile", "How you appear on Mamar Tong.")}
     <section class="card">
       <div class="profile-preview-cover" id="cover-preview" style="background:${esc(p.cover_color)}"></div>
       <div style="margin:-34px 0 14px 10px" id="avatar-preview">${avatarHtml(p, "lg")}</div>
@@ -689,7 +759,7 @@ function renderEditProfile() {
           <input type="hidden" id="edit-cover-color" value="${esc(p.cover_color)}">
         </div>
         <div class="composer-row">
-          <button type="submit" class="btn btn-primary">Save changes</button>
+          <button type="submit" class="btn btn-primary">${icon("check", "icon icon-sm")} Save changes</button>
           <button type="button" class="btn btn-ghost" data-nav="profile">Cancel</button>
         </div>
       </form>
@@ -752,7 +822,7 @@ async function loadConversations() {
 }
 
 async function renderInbox() {
-  viewEl.innerHTML = `<h1>Inbox</h1>${loadingHtml("Loading your chats…")}`;
+  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}${loadingHtml("Loading your chats…")}`;
   const conversations = await loadConversations();
   if (currentView !== "inbox") return;
 
@@ -762,7 +832,7 @@ async function renderInbox() {
       ? `${lastMessage.sender_id === currentUser.id ? "You: " : ""}${lastMessage.content}`
       : "No messages yet — say salaam!";
     const icon = conversation.is_group
-      ? `<span class="group-avatar" aria-hidden="true">👥</span>`
+      ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
       : avatarHtml(others[0]);
     return `<button type="button" class="conversation-row" data-action="open-conversation" data-id="${esc(conversation.id)}">
       ${icon}
@@ -774,15 +844,18 @@ async function renderInbox() {
     </button>`;
   }).join("");
 
-  viewEl.innerHTML = `<h1>Inbox</h1>
+  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}
     <section class="card">
       <div class="composer-row" style="margin:0 0 10px">
-        <button type="button" class="btn btn-primary" data-action="new-private-chat">✉ New private chat</button>
-        <button type="button" class="btn" data-action="new-group-chat">👥 Create group chat</button>
+        <button type="button" class="btn btn-primary" data-action="new-private-chat">${icon("message", "icon icon-sm")} New private chat</button>
+        <button type="button" class="btn" data-action="new-group-chat">${icon("users", "icon icon-sm")} Create group chat</button>
       </div>
       ${conversations.length ? rows
-        : `<div class="empty-state"><span class="big" aria-hidden="true">✉</span>
-             No chats yet. Start a private chat with a friend, or create a group for the whole adda.</div>`}
+        : `<div class="empty-state">
+             <span class="empty-icon" aria-hidden="true">${icon("inbox", "icon icon-lg")}</span>
+             <h2>No chats yet</h2>
+             <p>Start a private chat with a friend, or create a group for the whole adda.</p>
+           </div>`}
     </section>`;
 }
 
@@ -868,8 +941,11 @@ async function openAddGroupMember(conversationId, memberIds) {
 
 function messagesHtml(messages, profiles, isGroup) {
   if (!messages.length) {
-    return `<div class="empty-state"><span class="big" aria-hidden="true">🍵</span>
-      No messages yet. Pour the first cha — say something!</div>`;
+    return `<div class="empty-state">
+      <img class="empty-logo" src="assets/logo.svg" alt="" aria-hidden="true">
+      <h2>No messages yet</h2>
+      <p>Pour the first cha — say something!</p>
+    </div>`;
   }
   return messages.map((message) => {
     const mine = message.sender_id === currentUser.id;
@@ -907,7 +983,7 @@ async function renderChat(params = {}) {
     .from("conversations").select("*").eq("id", conversationId).maybeSingle();
   if (error) throw error;
   if (!conversation) {
-    viewEl.innerHTML = `<h1>Inbox</h1>${emptyHtml("🔒", "This chat is not available to you.")}`;
+    viewEl.innerHTML = `${pageHeadHtml("Inbox")}${emptyHtml("lock", "This chat is not available to you.", "Chat unavailable")}`;
     return;
   }
 
@@ -926,14 +1002,14 @@ async function renderChat(params = {}) {
   currentChatIsGroup = conversation.is_group;
   viewEl.innerHTML = `
     <div class="chat-head">
-      <button type="button" class="btn btn-small" data-nav="inbox">← Inbox</button>
+      <button type="button" class="btn btn-small" data-nav="inbox">${icon("back", "icon icon-sm")} Inbox</button>
       ${conversation.is_group
-        ? `<span class="group-avatar" aria-hidden="true">👥</span>`
+        ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
         : avatarHtml(others[0])}
       <h1>${esc(title)}</h1>
       ${conversation.is_group
         ? `<button type="button" class="btn btn-small" data-action="open-add-member"
-             data-id="${esc(conversation.id)}" data-members="${esc(memberIds.join(","))}">Add people</button>`
+             data-id="${esc(conversation.id)}" data-members="${esc(memberIds.join(","))}">${icon("userPlus", "icon icon-sm")} Add people</button>`
         : ""}
       <button type="button" class="btn btn-small btn-ghost" data-action="leave-conversation"
         data-id="${esc(conversation.id)}" data-group="${conversation.is_group ? "1" : ""}">Leave</button>
@@ -949,7 +1025,7 @@ async function renderChat(params = {}) {
         <label class="visually-hidden" for="chat-input">Write a message</label>
         <input id="chat-input" type="text" maxlength="4000" autocomplete="off"
           placeholder="Write a message…" enterkeyhint="send">
-        <button type="submit" class="btn btn-primary">Send</button>
+        <button type="submit" class="btn btn-primary">${icon("send", "icon icon-sm")} Send</button>
       </form>
     </section>`;
 
@@ -972,6 +1048,11 @@ function authHeroHtml() {
     <img src="assets/logo.svg" alt="Mamar Tong logo — a glass of cha under a tea-stall awning">
     <h1>Mamar <span>Tong</span></h1>
     <p>Cha gorom, adda jomuk. Your people, your posts, your inbox.</p>
+    <div class="auth-features" aria-hidden="true">
+      <span>${icon("home", "icon icon-sm")} Posts</span>
+      <span>${icon("users", "icon icon-sm")} Friends</span>
+      <span>${icon("inbox", "icon icon-sm")} Inbox</span>
+    </div>
   </div>`;
 }
 
@@ -1126,15 +1207,19 @@ async function navigate(viewName, params = {}) {
       (target === "profile" && viewName === "edit-profile");
     el.classList.toggle("active", active);
   });
+  window.scrollTo(0, 0);
   try {
     await RENDERERS[viewName](params);
   } catch (error) {
     console.error(error);
-    viewEl.innerHTML = `<h1>Something went wrong</h1>
-      ${emptyHtml("⚠️", friendlyError(error))}
-      <p style="text-align:center">
-        <button type="button" class="btn btn-primary" data-action="retry-view">Try again</button>
-      </p>`;
+    viewEl.innerHTML = `${pageHeadHtml("Something went wrong")}
+      <div class="card empty-state error-state">
+        <span class="empty-icon" aria-hidden="true">${icon("alert", "icon icon-lg")}</span>
+        <h2>That did not load</h2>
+        <p>${esc(friendlyError(error))}</p>
+        <button type="button" class="btn btn-primary" data-action="retry-view">
+          ${icon("refresh", "icon icon-sm")} Try again</button>
+      </div>`;
   }
   refreshBadges();
 }
@@ -1143,6 +1228,7 @@ function setBadge(id, count) {
   const el = document.getElementById(id);
   if (!el) return;
   el.hidden = !count;
+  el.style.display = count ? "" : "none";
   el.textContent = count > 99 ? "99+" : String(count);
 }
 
@@ -1236,6 +1322,7 @@ async function handleSession(session) {
   currentProfile = profile;
   profileCache.set(profile.id, profile);
   authEl.hidden = true;
+  authEl.innerHTML = "";
   appEl.hidden = false;
   document.getElementById("topbar-profile").innerHTML = avatarHtml(profile);
   subscribeRealtime();
@@ -1299,8 +1386,9 @@ async function loadComments(postId) {
           <div>${esc(comment.content)}</div>
         </div>
         ${comment.author_id === currentUser.id
-          ? `<button type="button" class="btn btn-small btn-ghost" data-action="delete-comment"
-               data-id="${esc(comment.id)}" data-post="${esc(postId)}">Delete</button>`
+          ? `<button type="button" class="btn btn-small btn-ghost btn-icon-only" data-action="delete-comment"
+               data-id="${esc(comment.id)}" data-post="${esc(postId)}"
+               aria-label="Delete comment" title="Delete comment">${icon("trash", "icon icon-sm")}</button>`
           : ""}
       </div>`;
     }).join("") || `<p class="post-meta">No comments yet. Be the first.</p>`}
@@ -1308,7 +1396,7 @@ async function loadComments(postId) {
       <label class="visually-hidden" for="comment-input-${esc(postId)}">Write a comment</label>
       <input id="comment-input-${esc(postId)}" type="text" maxlength="2000"
         placeholder="Write a comment…" autocomplete="off" enterkeyhint="send">
-      <button type="submit" class="btn btn-small btn-primary">Comment</button>
+      <button type="submit" class="btn btn-small btn-primary">${icon("send", "icon icon-sm")} Comment</button>
     </form>`;
 }
 
@@ -1324,8 +1412,8 @@ function openShareModal(postId, originalVisibility) {
       <div class="field">
         <label for="share-visibility">Who can see your share?</label>
         <select id="share-visibility">
-          ${friendsOnly ? "" : `<option value="everyone">🌍 Everyone on Mamar Tong</option>`}
-          <option value="friends" ${friendsOnly ? "selected" : ""}>👥 Friends only</option>
+          ${friendsOnly ? "" : `<option value="everyone">Everyone on Mamar Tong</option>`}
+          <option value="friends" ${friendsOnly ? "selected" : ""}>Friends only</option>
         </select>
         ${friendsOnly
           ? `<div class="hint">The original post is friends-only, so your share stays friends-only too.</div>`
@@ -1333,7 +1421,7 @@ function openShareModal(postId, originalVisibility) {
       </div>
       <div class="modal-actions">
         <button type="button" class="btn" data-close-modal-button>Cancel</button>
-        <button type="submit" class="btn btn-primary">Share</button>
+        <button type="submit" class="btn btn-primary">${icon("share", "icon icon-sm")} Share</button>
       </div>
     </form>`);
 }
@@ -1416,7 +1504,7 @@ document.addEventListener("click", async (event) => {
       case "accept-friend": {
         const { error } = await db.rpc("accept_friend_request", { from_user_id: id });
         if (error) throw error;
-        toast("You are now friends. 🎉");
+        toast("You are now friends.");
         navigate(currentView, currentParams);
         break;
       }
@@ -1733,7 +1821,7 @@ document.addEventListener("submit", async (event) => {
       const { error } = await db.auth.updateUser({ password });
       if (error) throw error;
       passwordRecovery = false;
-      toast("Password updated. Welcome back! 🍵");
+      toast("Password updated. Welcome back!");
       const { data } = await db.auth.getSession();
       await handleSession(data.session);
     }
@@ -1772,7 +1860,7 @@ document.addEventListener("submit", async (event) => {
         author_id: currentUser.id, content, visibility,
       });
       if (error) throw error;
-      toast("Posted. 🍵");
+      toast("Posted.");
       navigate("home");
     }
 
@@ -1829,7 +1917,7 @@ document.addEventListener("submit", async (event) => {
       });
       if (error) throw error;
       closeModal();
-      toast("Group created. 🎉");
+      toast("Group created.");
       navigate("chat", { id: conversationId });
     }
 
