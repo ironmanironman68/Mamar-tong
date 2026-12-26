@@ -273,9 +273,10 @@ supabase/functions/username-login/index.ts
   `#/edit-profile`. Back/forward, refresh and shared deep links land on the
   right page (after log-in if needed), and the browser tab title follows.
 - **Menu bar:** the top bar carries Home / Friends / Search / Inbox /
-  Notifications / Profile with badges, plus your avatar menu (View profile,
-  Edit profile, Log out). On phones there is also a hamburger menu with a
-  slide-in drawer, and the labeled bottom bar stays.
+  Notifications / Profile with badges, plus search, notifications and your
+  avatar menu (View profile, Edit profile, Log out). On phones there is
+  also a hamburger menu with a slide-in drawer, and a round bottom bar on
+  the Home page (Home / Friends / Inbox, plus Admin for admins).
 - **Message status:** your messages show **Sent** ✓, **Delivered** ✓✓ and
   **Seen** ✓✓ (green), and groups show **Seen by …**. Seen uses the existing
   read marker. Delivered needs one small database update on existing
@@ -301,6 +302,25 @@ supabase/functions/username-login/index.ts
   Like/Love/Haha) to see everyone who reacted, with All / Like / Love /
   Haha tabs. Tap a person to open their profile. The Like/Love/Haha
   buttons themselves still add, switch or remove your reaction.
+- **Chat reactions & swipe to reply:** long-press a chat message (or use
+  the hover buttons on desktop) to react with ❤️ 😆 😮 😢 😡 👍; tap the
+  same reaction again to remove it, and tap the reaction pill on a bubble
+  to see who reacted. Swipe a message right — or tap its Reply button —
+  to quote it in your reply; tap a quote to jump to the original message.
+- **Chat settings, nicknames & themes:** tap the chat header (or the gear)
+  to open settings. In a group you can rename the group, add people,
+  set nicknames, pick a theme and leave; only the group creator can
+  remove people. In a private chat you can set nicknames for both people.
+  Nicknames show only inside that chat. Themes (Mamar Tong, Love,
+  Friends, Ocean, Purple, Dark, Sunset) apply to everyone in the chat.
+  Any member can change the theme, rename a group and set nicknames —
+  these permissions are enforced by database functions, not just the page.
+- **Chat upgrade database update:** existing installs need one more
+  one-time migration — run
+  `supabase/migrations/20261227_chat_upgrade.sql` once in Supabase →
+  **SQL Editor** → **Run** (safe to re-run). Fresh installs get it from
+  `supabase/schema.sql` automatically. Until it is run, ordinary chat
+  still works and the new features politely say they are not set up yet.
 
 ## Admin dashboard & reports
 

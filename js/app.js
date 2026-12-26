@@ -45,8 +45,13 @@ let pendingRoute = null;      // deep link remembered while logged out
 let realtimeChannel = null;
 let chatPollTimer = null;
 let currentChatIsGroup = false;
+let currentConversation = null;
 let currentChatMembers = [];  // membership rows (read/delivered markers)
 let currentChatProfiles = new Map();
+let currentChatMessages = [];
+let currentMessageReactions = new Map(); // message id -> reaction rows
+let replyingTo = null;         // message being quoted in the composer
+let messageReactionsAvailable = true;
 let chatRenderSignature = "";
 let deliveredRpcAvailable = true;
 let currentConversations = []; // last loaded inbox list (for live search)
@@ -79,6 +84,35 @@ const REACTIONS = [
   ["love", "❤️", "Love"],
   ["haha", "😆", "Haha"],
 ];
+
+// Chat message reactions are content (like Messenger), so emoji are right
+// here even though UI icons elsewhere are SVG.
+const MESSAGE_REACTIONS = ["❤️", "😆", "😮", "😢", "😡", "👍"];
+
+const CHAT_THEMES = [
+  ["default", "Mamar Tong", "Tea green"],
+  ["love", "Love", "Rose pink"],
+  ["friends", "Friends", "Warm amber"],
+  ["ocean", "Ocean", "Blue teal"],
+  ["purple", "Purple", "Violet"],
+  ["dark", "Dark", "Black"],
+  ["sunset", "Sunset", "Orange glow"],
+];
+const CHAT_THEME_KEYS = CHAT_THEMES.map(([key]) => key);
+
+function chatThemeKey(conversation) {
+  const theme = conversation && conversation.theme;
+  return CHAT_THEME_KEYS.includes(theme) ? theme : "default";
+}
+
+function isMissingChatUpgrade(error) {
+  const msg = (error && error.message) || String(error || "");
+  return /message_reactions|reply_to_id|nickname|theme|set_conversation_theme|rename_group_conversation|set_member_nickname|remove_group_member|schema cache|Could not find the (table|function|column)/i.test(msg);
+}
+
+function chatUpgradeToast(feature) {
+  toast(`${feature} is not set up yet — the owner needs to run the chat upgrade in Supabase.`, true);
+}
 
 
 /* ---------------- Icons (inline SVG, stroke style) ----------------
@@ -118,6 +152,9 @@ const ICON_PATHS = {
   shield: '<path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4.5"/>',
   chart: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/>',
   flag: '<path d="M5 21V4"/><path d="M5 4h13l-2.5 4L18 12H5"/>',
+  reply: '<path d="m9 17-5-5 5-5"/><path d="M4 12h9a7 7 0 0 1 7 7v1"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5h0a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  userMinus: '<circle cx="10" cy="8" r="3.5"/><path d="M3.5 20c.8-3.2 3.4-5 6.5-5 1.5 0 2.9.4 4 1.2"/><path d="M16 18h6"/>',
 };
 
 function icon(name, className = "icon") {
@@ -930,6 +967,22 @@ function renderEditProfile() {
 
 /* ---------------- Views: Inbox & chat ---------------- */
 
+function memberRowFor(memberRows, userId) {
+  return (memberRows || []).find((m) => m.user_id === userId) || null;
+}
+
+function chatDisplayName(userId, profiles, memberRows = currentChatMembers) {
+  const row = memberRowFor(memberRows, userId);
+  if (row && row.nickname && row.nickname.trim()) return row.nickname.trim();
+  const profile = profiles && profiles.get(userId);
+  return profile ? profile.display_name : "Former member";
+}
+
+function messageSnippet(content, max = 90) {
+  const clean = String(content || "").replace(/\s+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
 async function loadConversations() {
   const { data: myMemberships, error: memberError } = await db
     .from("conversation_members").select("*").eq("user_id", currentUser.id);
@@ -975,10 +1028,14 @@ async function loadConversations() {
       .gt("created_at", myReadAt.get(conversation.id) || "1970-01-01T00:00:00Z");
     const unread = count || 0;
     const others = members.filter((m) => m.id !== currentUser.id);
+    const memberRows = (allMembers || [])
+      .filter((m) => m.conversation_id === conversation.id);
     const title = conversation.is_group
       ? (conversation.name || "Group chat")
-      : (others[0] ? others[0].display_name : "Former member");
-    return { conversation, members, others, lastMessage, unread, title };
+      : (others[0]
+        ? chatDisplayName(others[0].id, profiles, memberRows)
+        : "Former member");
+    return { conversation, members, memberRows, others, lastMessage, unread, title };
   }));
   return items.sort((a, b) => {
     const aTime = a.lastMessage ? a.lastMessage.created_at : a.conversation.created_at;
@@ -1011,10 +1068,8 @@ function messageStatus(message, memberRows, profiles, isGroup) {
   const seenBy = others.filter((m) => atOrAfter(m.last_read_at));
   const deliveredBy = others.filter(
     (m) => atOrAfter(m.last_delivered_at) || atOrAfter(m.last_read_at));
-  const names = (rows) => rows.map((m) => {
-    const profile = profiles && profiles.get(m.user_id);
-    return profile ? profile.display_name : "Member";
-  });
+  const names = (rows) => rows.map((m) =>
+    chatDisplayName(m.user_id, profiles, memberRows));
   if (isGroup) {
     if (seenBy.length && seenBy.length >= others.length) {
       return { key: "seen", label: "Seen by everyone", detail: names(seenBy).join(", ") };
@@ -1064,7 +1119,8 @@ function conversationRowsHtml(conversations, activeId = "", query = "") {
     const { conversation, others, lastMessage, unread, title } = item;
     const senderName = lastMessage && conversation.is_group &&
       lastMessage.sender_id !== currentUser.id
-      ? ((item.members.find((m) => m.id === lastMessage.sender_id) || {}).display_name || "Member")
+      ? chatDisplayName(lastMessage.sender_id,
+          new Map(item.members.map((m) => [m.id, m])), item.memberRows || [])
       : "";
     const preview = lastMessage
       ? `${lastMessage.sender_id === currentUser.id ? "You: " : senderName ? `${senderName.split(" ")[0]}: ` : ""}${lastMessage.content}`
@@ -1124,6 +1180,7 @@ function filterConversations(conversations, query) {
       item.title,
       item.lastMessage ? item.lastMessage.content : "",
       ...item.members.map((m) => `${m.display_name} ${m.username}`),
+      ...(item.memberRows || []).map((m) => m.nickname || ""),
     ].join(" ").toLowerCase();
     return haystack.includes(q);
   });
@@ -1251,7 +1308,44 @@ async function openAddGroupMember(conversationId, memberIds) {
     </div>`);
 }
 
-function messagesHtml(messages, profiles, isGroup, memberRows = currentChatMembers) {
+function messageReactionsHtml(message, reactionsByMessage, profiles, memberRows) {
+  const rows = (reactionsByMessage && reactionsByMessage.get(message.id)) || [];
+  if (!rows.length) return "";
+  const counts = new Map();
+  rows.forEach((row) => counts.set(row.reaction, (counts.get(row.reaction) || 0) + 1));
+  const emojis = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([emoji]) => emoji).join("");
+  const names = rows.map((row) =>
+    `${chatDisplayName(row.user_id, profiles, memberRows)} ${row.reaction}`).join(", ");
+  return `<button type="button" class="message-reaction-pill"
+      data-action="view-message-reactions" data-id="${esc(message.id)}"
+      title="${esc(names)}" aria-label="${rows.length} reaction${rows.length === 1 ? "" : "s"}: ${esc(names)}">
+    <span aria-hidden="true">${esc(emojis)}</span><span>${rows.length}</span>
+  </button>`;
+}
+
+function quotedMessageHtml(message, messagesById, profiles, memberRows) {
+  if (!message.reply_to_id) return "";
+  const original = messagesById && messagesById.get(message.reply_to_id);
+  if (!original) {
+    return `<div class="message-quote unavailable">
+      <span class="message-quote-name">Replied to a message</span>
+      <span class="message-quote-text">Original message is not loaded</span>
+    </div>`;
+  }
+  const name = original.sender_id === currentUser.id
+    ? "You" : chatDisplayName(original.sender_id, profiles, memberRows);
+  return `<button type="button" class="message-quote"
+      data-action="jump-message" data-id="${esc(original.id)}"
+      aria-label="Jump to the message from ${esc(name)}">
+    <span class="message-quote-name">${esc(name)}</span>
+    <span class="message-quote-text">${esc(messageSnippet(original.content, 110))}</span>
+  </button>`;
+}
+
+function messagesHtml(messages, profiles, isGroup, memberRows = currentChatMembers,
+    reactionsByMessage = currentMessageReactions) {
   if (!messages.length) {
     return `<div class="empty-state chat-empty">
       <img class="empty-logo" src="assets/logo.svg" alt="" aria-hidden="true">
@@ -1259,12 +1353,14 @@ function messagesHtml(messages, profiles, isGroup, memberRows = currentChatMembe
       <p>Pour the first cha — say something!</p>
     </div>`;
   }
+  const messagesById = new Map(messages.map((m) => [m.id, m]));
   const lastOwnIndex = messages.map((m) => m.sender_id)
     .lastIndexOf(currentUser.id);
   let previousDay = "";
   return messages.map((message, index) => {
     const mine = message.sender_id === currentUser.id;
     const sender = profiles.get(message.sender_id);
+    const senderName = chatDisplayName(message.sender_id, profiles, memberRows);
     const prev = messages[index - 1];
     const next = messages[index + 1];
     const groupedWith = (other) => other &&
@@ -1281,11 +1377,26 @@ function messagesHtml(messages, profiles, isGroup, memberRows = currentChatMembe
       : "";
     previousDay = day;
     const showStatus = mine && index === lastOwnIndex;
-    return `${separator}<div class="message ${mine ? "mine" : "theirs"} ${groupClass}" data-message-id="${esc(message.id)}">
+    const hasReactions = Boolean(
+      reactionsByMessage && (reactionsByMessage.get(message.id) || []).length);
+    return `${separator}<div class="message ${mine ? "mine" : "theirs"} ${groupClass} ${hasReactions ? "has-reactions" : ""}" data-message-id="${esc(message.id)}">
+      <span class="swipe-reply-icon" aria-hidden="true">${icon("reply", "icon icon-sm")}</span>
       ${mine ? "" : `<span class="message-avatar-slot">${groupEnd ? avatarHtml(sender, "sm") : ""}</span>`}
       <div class="message-main">
-        ${!mine && isGroup && groupStart ? `<div class="message-sender truncate" title="${esc(sender ? sender.display_name : "Former member")}">${esc(sender ? sender.display_name : "Former member")}</div>` : ""}
-        <div class="message-bubble">${esc(message.content)}</div>
+        ${!mine && isGroup && groupStart ? `<div class="message-sender truncate" title="${esc(senderName)}">${esc(senderName)}</div>` : ""}
+        <div class="message-bubble-wrap">
+          <div class="message-bubble">
+            ${quotedMessageHtml(message, messagesById, profiles, memberRows)}
+            <span class="message-text">${esc(message.content)}</span>
+          </div>
+          ${message.pending ? "" : `<span class="message-actions">
+            <button type="button" class="message-action-btn" data-action="message-react-picker"
+              data-id="${esc(message.id)}" aria-label="React to message" title="React">${icon("smile", "icon icon-sm")}</button>
+            <button type="button" class="message-action-btn" data-action="message-reply"
+              data-id="${esc(message.id)}" aria-label="Reply to message" title="Reply">${icon("reply", "icon icon-sm")}</button>
+          </span>`}
+          ${messageReactionsHtml(message, reactionsByMessage, profiles, memberRows)}
+        </div>
         ${groupEnd || showStatus ? `<div class="message-meta">
           <span class="message-time">${esc(message.pending ? "Sending…" : messageClock(message.created_at))}</span>
           ${showStatus ? messageStatusHtml(message, memberRows, profiles, isGroup) : ""}
@@ -1293,6 +1404,162 @@ function messagesHtml(messages, profiles, isGroup, memberRows = currentChatMembe
       </div>
     </div>`;
   }).join("");
+}
+
+function swipeReplyTriggered(dx, dy) {
+  return dx >= 56 && Math.abs(dy) <= Math.max(42, dx * 0.75);
+}
+
+function findChatMessage(messageId) {
+  return currentChatMessages.find((m) => m.id === messageId) || null;
+}
+
+function closeMessageReactionPicker() {
+  const picker = document.getElementById("message-reaction-picker");
+  if (picker) picker.remove();
+}
+
+function openMessageReactionPicker(messageId, anchorEl = null) {
+  const message = findChatMessage(messageId);
+  if (!message || message.pending) return;
+  closeMessageReactionPicker();
+  const own = (currentMessageReactions.get(messageId) || [])
+    .find((row) => row.user_id === currentUser.id);
+  const picker = document.createElement("div");
+  picker.id = "message-reaction-picker";
+  picker.className = "message-reaction-picker";
+  picker.setAttribute("role", "menu");
+  picker.setAttribute("aria-label", "React to message");
+  picker.innerHTML = `
+    ${MESSAGE_REACTIONS.map((emoji) => `
+      <button type="button" class="message-reaction-choice ${own && own.reaction === emoji ? "active" : ""}"
+        data-action="message-react" data-id="${esc(messageId)}" data-reaction="${esc(emoji)}"
+        aria-label="React with ${esc(emoji)}" aria-pressed="${Boolean(own && own.reaction === emoji)}">${esc(emoji)}</button>`).join("")}
+    <span class="message-picker-divider" aria-hidden="true"></span>
+    <button type="button" class="message-picker-reply" data-action="message-reply"
+      data-id="${esc(messageId)}">${icon("reply", "icon icon-sm")}<span>Reply</span></button>`;
+  document.body.appendChild(picker);
+
+  const rect = anchorEl && anchorEl.getBoundingClientRect
+    ? anchorEl.getBoundingClientRect() : null;
+  const width = picker.offsetWidth || 330;
+  const height = picker.offsetHeight || 52;
+  let left = rect ? rect.left + rect.width / 2 - width / 2 : (window.innerWidth - width) / 2;
+  let top = rect ? rect.top - height - 10 : window.innerHeight / 3;
+  left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+  if (top < 8) top = rect ? rect.bottom + 10 : 8;
+  top = Math.min(top, window.innerHeight - height - 8);
+  picker.style.left = `${left}px`;
+  picker.style.top = `${top}px`;
+  const first = picker.querySelector("button");
+  if (first) first.focus({ preventScroll: true });
+}
+
+async function toggleMessageReaction(messageId, reaction) {
+  if (!MESSAGE_REACTIONS.includes(reaction)) return;
+  const rows = currentMessageReactions.get(messageId) || [];
+  const own = rows.find((row) => row.user_id === currentUser.id);
+  closeMessageReactionPicker();
+
+  // Optimistic local update; the reload below confirms it.
+  let nextRows;
+  if (own && own.reaction === reaction) {
+    nextRows = rows.filter((row) => row.user_id !== currentUser.id);
+  } else if (own) {
+    nextRows = rows.map((row) => row.user_id === currentUser.id
+      ? { ...row, reaction } : row);
+  } else {
+    nextRows = [...rows, {
+      message_id: messageId, user_id: currentUser.id, reaction,
+      created_at: new Date().toISOString(),
+    }];
+  }
+  currentMessageReactions.set(messageId, nextRows);
+  rerenderChatMessages();
+
+  try {
+    if (own && own.reaction === reaction) {
+      const { error } = await db.from("message_reactions").delete()
+        .eq("message_id", messageId).eq("user_id", currentUser.id);
+      if (error) throw error;
+    } else {
+      const { error } = await db.from("message_reactions").upsert(
+        { message_id: messageId, user_id: currentUser.id, reaction },
+        { onConflict: "message_id,user_id" });
+      if (error) throw error;
+    }
+    messageReactionsAvailable = true;
+    chatRenderSignature = "";
+    await loadChatMessages(currentParams.id, currentChatIsGroup, { force: true });
+  } catch (error) {
+    currentMessageReactions.set(messageId, rows);
+    rerenderChatMessages();
+    if (isMissingChatUpgrade(error)) {
+      messageReactionsAvailable = false;
+      chatUpgradeToast("Message reactions");
+    } else {
+      toast(friendlyError(error), true);
+    }
+  }
+}
+
+function openMessageReactionsList(messageId) {
+  const rows = currentMessageReactions.get(messageId) || [];
+  if (!rows.length) return;
+  openModal(`<h2>Reactions</h2>
+    <div class="message-reactors">
+      ${rows.map((row) => {
+        const profile = currentChatProfiles.get(row.user_id);
+        const name = chatDisplayName(row.user_id, currentChatProfiles, currentChatMembers);
+        return `<div class="person-row">
+          ${avatarHtml(profile)}
+          <div class="person-info">
+            <div class="name">${esc(name)}${row.user_id === currentUser.id ? " (you)" : ""}</div>
+            <div class="sub">${profile ? `@${esc(profile.username)}` : ""}</div>
+          </div>
+          <span class="message-reactor-emoji" aria-label="Reacted with ${esc(row.reaction)}">${esc(row.reaction)}</span>
+        </div>`;
+      }).join("")}
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn" data-close-modal-button>Close</button>
+    </div>`);
+}
+
+function rerenderChatMessages() {
+  const box = document.getElementById("chat-messages");
+  if (!box || currentView !== "chat") return;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+  const scrollTop = box.scrollTop;
+  const pending = [...box.querySelectorAll(".message.pending-message")];
+  box.innerHTML = messagesHtml(currentChatMessages, currentChatProfiles,
+    currentChatIsGroup, currentChatMembers, currentMessageReactions);
+  pending.forEach((el) => box.appendChild(el));
+  box.scrollTop = nearBottom ? box.scrollHeight : scrollTop;
+}
+
+function setReplyTo(message) {
+  replyingTo = message || null;
+  const bar = document.getElementById("reply-preview");
+  if (!bar) return;
+  if (!replyingTo) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  const name = replyingTo.sender_id === currentUser.id
+    ? "yourself"
+    : chatDisplayName(replyingTo.sender_id, currentChatProfiles, currentChatMembers);
+  bar.hidden = false;
+  bar.innerHTML = `
+    <span class="reply-preview-text">
+      <strong>Replying to ${esc(name)}</strong>
+      <span>${esc(messageSnippet(replyingTo.content, 120))}</span>
+    </span>
+    <button type="button" class="chat-icon-btn reply-cancel" data-action="cancel-reply"
+      aria-label="Cancel reply" title="Cancel reply">${icon("x", "icon icon-sm")}</button>`;
+  const input = document.getElementById("chat-input");
+  if (input) input.focus();
 }
 
 async function loadChatMessages(conversationId, isGroup, options = {}) {
@@ -1305,9 +1572,34 @@ async function loadChatMessages(conversationId, isGroup, options = {}) {
   const messages = [...(messagesResult.data || [])].reverse();
   const memberRows = membersResult.error ? currentChatMembers : (membersResult.data || []);
   currentChatMembers = memberRows;
+  currentChatMessages = messages;
+
+  // Message reactions for the loaded messages. Missing table (migration not
+  // run yet) simply means no pills — chat itself keeps working.
+  let reactionRows = [];
+  if (messages.length && messageReactionsAvailable) {
+    const { data, error } = await db.from("message_reactions")
+      .select("*").in("message_id", messages.map((m) => m.id))
+      .order("created_at", { ascending: true });
+    if (error) {
+      if (isMissingChatUpgrade(error)) messageReactionsAvailable = false;
+    } else {
+      reactionRows = data || [];
+    }
+  }
+  const reactionsByMessage = new Map();
+  reactionRows.forEach((row) => {
+    if (!reactionsByMessage.has(row.message_id)) {
+      reactionsByMessage.set(row.message_id, []);
+    }
+    reactionsByMessage.get(row.message_id).push(row);
+  });
+  currentMessageReactions = reactionsByMessage;
+
   const profiles = await fetchProfiles([
     ...messages.map((m) => m.sender_id),
     ...memberRows.map((m) => m.user_id),
+    ...reactionRows.map((r) => r.user_id),
   ]);
   currentChatProfiles = profiles;
 
@@ -1325,21 +1617,145 @@ async function loadChatMessages(conversationId, isGroup, options = {}) {
   const box = document.getElementById("chat-messages");
   if (!box || currentView !== "chat" || currentParams.id !== conversationId) return;
   const signature = JSON.stringify([
-    messages.map((m) => [m.id, m.content]),
-    memberRows.map((m) => [m.user_id, m.last_read_at, m.last_delivered_at || ""]),
+    messages.map((m) => [m.id, m.content, m.reply_to_id || ""]),
+    memberRows.map((m) => [m.user_id, m.last_read_at, m.last_delivered_at || "", m.nickname || ""]),
+    reactionRows.map((r) => [r.message_id, r.user_id, r.reaction]),
+    currentConversation ? chatThemeKey(currentConversation) : "default",
   ]);
   if (signature === chatRenderSignature && !options.force) return;
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const pending = box.querySelectorAll(".message.pending-message");
-  box.innerHTML = messagesHtml(messages, profiles, isGroup, memberRows);
+  box.innerHTML = messagesHtml(messages, profiles, isGroup, memberRows, reactionsByMessage);
   pending.forEach((el) => box.appendChild(el));
   chatRenderSignature = signature;
   if (options.scrollToLatest || nearBottom) box.scrollTop = box.scrollHeight;
 }
 
+function chatThemePickerHtml() {
+  const active = chatThemeKey(currentConversation);
+  return `<div class="chat-theme-grid" role="radiogroup" aria-label="Chat theme">
+    ${CHAT_THEMES.map(([key, label, sub]) => `
+      <button type="button" class="chat-theme-option theme-swatch-${key} ${key === active ? "active" : ""}"
+        data-action="set-chat-theme" data-theme="${key}" role="radio"
+        aria-checked="${key === active}">
+        <span class="chat-theme-preview" aria-hidden="true"><span></span><span></span></span>
+        <span class="chat-theme-label">${esc(label)}</span>
+        <span class="chat-theme-sub">${esc(sub)}</span>
+        ${key === active ? `<span class="chat-theme-check">${icon("check", "icon icon-sm")}</span>` : ""}
+      </button>`).join("")}
+  </div>`;
+}
+
+function nicknameFieldHtml(memberId, label) {
+  const row = memberRowFor(currentChatMembers, memberId);
+  const profile = currentChatProfiles.get(memberId);
+  const nickname = row && row.nickname ? row.nickname : "";
+  return `<div class="nickname-row">
+    ${avatarHtml(profile, "sm")}
+    <label class="nickname-field">
+      <span>${esc(label)}</span>
+      <input id="nickname-${esc(memberId)}" type="text" maxlength="40"
+        value="${esc(nickname)}" autocomplete="off"
+        placeholder="${esc(profile ? profile.display_name : "Nickname")}">
+    </label>
+    <button type="button" class="btn btn-small" data-action="save-nickname"
+      data-member="${esc(memberId)}">Save</button>
+  </div>`;
+}
+
+function openChatSettings() {
+  if (!currentConversation) return;
+  const conversation = currentConversation;
+  const members = currentChatMembers
+    .map((row) => currentChatProfiles.get(row.user_id)).filter(Boolean);
+  const others = members.filter((m) => m.id !== currentUser.id);
+  const isCreator = conversation.created_by === currentUser.id;
+
+  if (conversation.is_group) {
+    openModal(`<div class="chat-settings">
+      <h2>Group settings</h2>
+      <div class="field">
+        <label for="group-settings-name">Group name</label>
+        <div class="settings-inline">
+          <input id="group-settings-name" type="text" maxlength="80"
+            value="${esc(conversation.name || "")}">
+          <button type="button" class="btn btn-primary btn-small"
+            data-action="save-group-name">Save</button>
+        </div>
+      </div>
+      <h3>Chat theme</h3>
+      <p class="post-meta">Everyone in this chat sees the theme.</p>
+      ${chatThemePickerHtml()}
+      <h3>Members (${members.length})</h3>
+      <div class="chat-settings-members">
+        ${members.map((member) => `
+          <div class="chat-settings-member">
+            ${nicknameFieldHtml(member.id,
+              `${member.display_name}${member.id === currentUser.id ? " (you)" : ""}${member.id === conversation.created_by ? " · Creator" : ""}`)}
+            ${isCreator && member.id !== currentUser.id ? `
+              <button type="button" class="btn btn-small btn-ghost chat-remove-member"
+                data-action="remove-group-member" data-member="${esc(member.id)}"
+                data-name="${esc(chatDisplayName(member.id, currentChatProfiles, currentChatMembers))}">
+                ${icon("userMinus", "icon icon-sm")} Remove</button>` : ""}
+          </div>`).join("")}
+      </div>
+      <p class="post-meta">Any member can set nicknames. Only the group creator can remove people.</p>
+      <div class="modal-actions chat-settings-actions">
+        <button type="button" class="btn" data-action="open-add-member"
+          data-id="${esc(conversation.id)}"
+          data-members="${esc(members.map((m) => m.id).join(","))}">
+          ${icon("userPlus", "icon icon-sm")} Add people</button>
+        <button type="button" class="btn btn-danger" data-action="leave-conversation"
+          data-id="${esc(conversation.id)}" data-group="1">
+          ${icon("logout", "icon icon-sm")} Leave group</button>
+        <button type="button" class="btn btn-primary" data-close-modal-button>Done</button>
+      </div>
+    </div>`);
+    return;
+  }
+
+  const other = others[0];
+  openModal(`<div class="chat-settings">
+    <h2>Chat settings</h2>
+    ${other ? `<div class="person-row">
+      ${avatarHtml(other)}
+      <div class="person-info">
+        <div class="name">${esc(chatDisplayName(other.id, currentChatProfiles, currentChatMembers))}</div>
+        <div class="sub">${esc(other.display_name)} · @${esc(other.username)}</div>
+      </div>
+      <button type="button" class="btn btn-small" data-action="open-profile"
+        data-id="${esc(other.id)}" data-username="${esc(other.username)}">Profile</button>
+    </div>` : ""}
+    <h3>Nicknames</h3>
+    <p class="post-meta">Nicknames show only in this chat, for both of you.</p>
+    ${other ? nicknameFieldHtml(other.id, `Nickname for ${other.display_name}`) : ""}
+    ${nicknameFieldHtml(currentUser.id, "Your nickname")}
+    <h3>Chat theme</h3>
+    <p class="post-meta">Both of you see the theme.</p>
+    ${chatThemePickerHtml()}
+    <div class="modal-actions chat-settings-actions">
+      <button type="button" class="btn btn-danger" data-action="leave-conversation"
+        data-id="${esc(conversation.id)}" data-group="">
+        ${icon("logout", "icon icon-sm")} Leave chat</button>
+      <button type="button" class="btn btn-primary" data-close-modal-button>Done</button>
+    </div>
+  </div>`);
+}
+
+async function refreshOpenChat() {
+  if (currentView !== "chat" || !currentParams.id) return;
+  const { data } = await db.from("conversations")
+    .select("*").eq("id", currentParams.id).maybeSingle();
+  if (data) currentConversation = data;
+  chatRenderSignature = "";
+  await navigate("chat", { id: currentParams.id });
+}
+
 async function renderChat(params = {}) {
   const conversationId = params.id;
   chatRenderSignature = "";
+  replyingTo = null;
+  closeMessageReactionPicker();
   viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}${loadingHtml("Opening chat…")}`;
 
   const [conversationResult, conversations] = await Promise.all([
@@ -1364,9 +1780,14 @@ async function renderChat(params = {}) {
   currentChatProfiles = profiles;
   const members = memberIds.map((id) => profiles.get(id)).filter(Boolean);
   const others = members.filter((m) => m.id !== currentUser.id);
+  currentConversation = conversation;
   const title = conversation.is_group
     ? (conversation.name || "Group chat")
-    : (others[0] ? others[0].display_name : "Former member");
+    : (others[0]
+      ? chatDisplayName(others[0].id, profiles, currentChatMembers)
+      : "Former member");
+  const memberNames = members.map((m) =>
+    chatDisplayName(m.id, profiles, currentChatMembers));
 
   if (currentView !== "chat") return;
   currentConversations = conversations;
@@ -1375,29 +1796,30 @@ async function renderChat(params = {}) {
   viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}
     <div class="inbox-layout chat-layout">
       ${inboxPanelHtml(conversations, conversation.id)}
-      <section class="card chat-card" aria-label="Chat with ${esc(title)}">
+      <section class="card chat-card" data-theme="${chatThemeKey(conversation)}"
+          aria-label="Chat with ${esc(title)}">
         <div class="chat-head">
           <a class="chat-icon-btn chat-back" href="#/inbox" data-nav="inbox"
             aria-label="Back to Inbox" title="Back to Inbox">${icon("back")}</a>
-          ${conversation.is_group
-            ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
-            : avatarHtml(others[0])}
-          <div class="chat-title-wrap">
-            <h2 class="truncate" title="${esc(title)}">${esc(title)}</h2>
-            <div class="chat-members truncate" title="${esc(conversation.is_group ? members.map((m) => m.display_name).join(", ") : (others[0] ? `@${others[0].username}` : ""))}">
-              ${conversation.is_group
-                ? `${members.length} members · ${esc(members.map((m) => m.display_name.split(" ")[0]).join(", "))}`
-                : (others[0] ? `@${esc(others[0].username)}` : "Private chat")}
-            </div>
-          </div>
-          <div class="chat-head-actions">
+          <button type="button" class="chat-head-main" data-action="open-chat-settings"
+              aria-label="Open ${conversation.is_group ? "group" : "chat"} settings"
+              title="${conversation.is_group ? "Group settings" : "Chat settings"}">
             ${conversation.is_group
-              ? `<button type="button" class="chat-icon-btn" data-action="open-add-member"
-                   data-id="${esc(conversation.id)}" data-members="${esc(memberIds.join(","))}"
-                   aria-label="Add people to group" title="Add people">${icon("userPlus")}</button>`
-              : (others[0] ? `<button type="button" class="chat-icon-btn" data-action="open-profile"
-                   data-id="${esc(others[0].id)}" data-username="${esc(others[0].username)}"
-                   aria-label="View ${esc(title)}'s profile" title="View profile">${icon("user")}</button>` : "")}
+              ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
+              : avatarHtml(others[0])}
+            <span class="chat-title-wrap">
+              <span class="chat-title truncate" title="${esc(title)}">${esc(title)}</span>
+              <span class="chat-members truncate" title="${esc(conversation.is_group ? memberNames.join(", ") : (others[0] ? `${others[0].display_name} · @${others[0].username}` : ""))}">
+                ${conversation.is_group
+                  ? `${members.length} members · ${esc(memberNames.map((n) => n.split(" ")[0]).join(", "))}`
+                  : (others[0] ? `@${esc(others[0].username)}` : "Private chat")}
+              </span>
+            </span>
+          </button>
+          <div class="chat-head-actions">
+            <button type="button" class="chat-icon-btn" data-action="open-chat-settings"
+              aria-label="Open ${conversation.is_group ? "group" : "chat"} settings"
+              title="${conversation.is_group ? "Group settings" : "Chat settings"}">${icon("settings")}</button>
             <button type="button" class="chat-icon-btn chat-leave" data-action="leave-conversation"
               data-id="${esc(conversation.id)}" data-group="${conversation.is_group ? "1" : ""}"
               aria-label="${conversation.is_group ? "Leave group" : "Leave chat"}"
@@ -1405,6 +1827,7 @@ async function renderChat(params = {}) {
           </div>
         </div>
         <div class="chat-messages" id="chat-messages">${loadingHtml("Loading messages…")}</div>
+        <div class="reply-preview" id="reply-preview" hidden></div>
         <form class="chat-form" id="chat-form" data-conversation="${esc(conversation.id)}">
           <label class="visually-hidden" for="chat-input">Write a message</label>
           <textarea id="chat-input" class="auto-grow" rows="1" data-max-height="160"
@@ -2057,6 +2480,8 @@ async function navigate(viewName, params = {}, options = {}) {
   if (viewName !== "chat") {
     clearInterval(chatPollTimer);
     chatPollTimer = null;
+    replyingTo = null;
+    closeMessageReactionPicker();
   }
   document.body.dataset.page = viewName;
   viewEl.dataset.page = viewName;
@@ -2158,11 +2583,40 @@ function subscribeRealtime() {
         }
       })
     .on("postgres_changes",
-      { event: "UPDATE", schema: "public", table: "conversation_members" },
+      { event: "*", schema: "public", table: "conversation_members" },
       (payload) => {
-        if (currentView === "chat" &&
-            payload.new.conversation_id === currentParams.id) {
-          loadChatMessages(currentParams.id, currentChatIsGroup).catch(() => {});
+        const row = payload.new && payload.new.conversation_id
+          ? payload.new : payload.old;
+        if (currentView === "chat" && row &&
+            row.conversation_id === currentParams.id) {
+          chatRenderSignature = "";
+          loadChatMessages(currentParams.id, currentChatIsGroup,
+            { force: true }).catch(() => {});
+        } else if (currentView === "inbox") {
+          navigate("inbox");
+        }
+      })
+    .on("postgres_changes",
+      { event: "*", schema: "public", table: "message_reactions" },
+      () => {
+        if (currentView === "chat") {
+          chatRenderSignature = "";
+          loadChatMessages(currentParams.id, currentChatIsGroup,
+            { force: true }).catch(() => {});
+        }
+      })
+    .on("postgres_changes",
+      { event: "UPDATE", schema: "public", table: "conversations" },
+      (payload) => {
+        if (currentView === "chat" && payload.new.id === currentParams.id) {
+          currentConversation = { ...currentConversation, ...payload.new };
+          const card = document.querySelector(".chat-card");
+          if (card) card.dataset.theme = chatThemeKey(payload.new);
+          chatRenderSignature = "";
+          loadChatMessages(currentParams.id, currentChatIsGroup,
+            { force: true }).catch(() => {});
+        } else if (currentView === "inbox") {
+          navigate("inbox");
         }
       })
     .on("postgres_changes",
@@ -2440,6 +2894,11 @@ document.addEventListener("click", async (event) => {
     return;
   }
 
+  if (!event.target.closest("#message-reaction-picker") &&
+      !event.target.closest('[data-action="message-react-picker"]')) {
+    closeMessageReactionPicker();
+  }
+
   const btn = event.target.closest("[data-action]");
   if (!btn) return;
   const action = btn.dataset.action;
@@ -2690,6 +3149,125 @@ document.addEventListener("click", async (event) => {
         break;
       }
 
+      case "message-react-picker": {
+        const bubble = btn.closest(".message-bubble-wrap") || btn;
+        openMessageReactionPicker(id, bubble);
+        break;
+      }
+
+      case "message-react":
+        await toggleMessageReaction(id, btn.dataset.reaction);
+        break;
+
+      case "view-message-reactions":
+        openMessageReactionsList(id);
+        break;
+
+      case "message-reply": {
+        closeMessageReactionPicker();
+        const message = findChatMessage(id);
+        if (message) setReplyTo(message);
+        break;
+      }
+
+      case "cancel-reply":
+        setReplyTo(null);
+        break;
+
+      case "jump-message": {
+        const target = document.querySelector(
+          `.message[data-message-id="${CSS.escape(id)}"]`);
+        if (target) {
+          target.scrollIntoView({ behavior: "smooth", block: "center" });
+          target.classList.add("message-highlight");
+          setTimeout(() => target.classList.remove("message-highlight"), 1600);
+        } else {
+          toast("That message is further up — scroll to find it.");
+        }
+        break;
+      }
+
+      case "open-chat-settings":
+        openChatSettings();
+        break;
+
+      case "save-group-name": {
+        const input = document.getElementById("group-settings-name");
+        const name = input ? input.value.trim() : "";
+        if (!name) { toast("Give the group a name.", true); break; }
+        const { error } = await db.rpc("rename_group_conversation", {
+          conv_id: currentConversation.id, group_name: name,
+        });
+        if (error) {
+          if (isMissingChatUpgrade(error)) { chatUpgradeToast("Group renaming"); break; }
+          throw error;
+        }
+        toast("Group name saved.");
+        closeModal();
+        await refreshOpenChat();
+        break;
+      }
+
+      case "save-nickname": {
+        const memberId = btn.dataset.member;
+        const input = document.getElementById(`nickname-${memberId}`);
+        const nickname = input ? input.value.trim() : "";
+        const { error } = await db.rpc("set_member_nickname", {
+          conv_id: currentConversation.id,
+          member_id: memberId,
+          nickname_text: nickname,
+        });
+        if (error) {
+          if (isMissingChatUpgrade(error)) { chatUpgradeToast("Nicknames"); break; }
+          throw error;
+        }
+        toast(nickname ? "Nickname saved." : "Nickname removed.");
+        closeModal();
+        await refreshOpenChat();
+        break;
+      }
+
+      case "set-chat-theme": {
+        const theme = btn.dataset.theme;
+        if (!CHAT_THEME_KEYS.includes(theme)) break;
+        const card = document.querySelector(".chat-card");
+        const previous = currentConversation.theme;
+        if (card) card.dataset.theme = theme;
+        currentConversation.theme = theme;
+        const { error } = await db.rpc("set_conversation_theme", {
+          conv_id: currentConversation.id, theme_name: theme,
+        });
+        if (error) {
+          currentConversation.theme = previous;
+          if (card) card.dataset.theme = chatThemeKey(currentConversation);
+          if (isMissingChatUpgrade(error)) { chatUpgradeToast("Chat themes"); break; }
+          throw error;
+        }
+        toast("Chat theme changed for everyone.");
+        openChatSettings();
+        break;
+      }
+
+      case "remove-group-member": {
+        const ok = await confirmModal(
+          "Remove from group?",
+          `Remove ${btn.dataset.name || "this person"} from the group? They will stop receiving its messages.`,
+          "Remove"
+        );
+        if (!ok) break;
+        const { error } = await db.rpc("remove_group_member", {
+          conv_id: currentConversation.id, member_id: btn.dataset.member,
+        });
+        if (error) {
+          if (isMissingChatUpgrade(error)) { chatUpgradeToast("Removing people"); break; }
+          throw error;
+        }
+        toast("Removed from the group.");
+        closeModal();
+        await refreshOpenChat();
+        break;
+      }
+
       case "leave-conversation": {
         const isGroup = btn.dataset.group === "1";
         const ok = await confirmModal(
@@ -2700,6 +3278,7 @@ document.addEventListener("click", async (event) => {
           "Leave"
         );
         if (!ok) break;
+        closeModal();
         const { error } = await db.rpc("leave_conversation", { conv_id: id });
         if (error) throw error;
         toast("You left the conversation.");
@@ -2760,6 +3339,82 @@ document.addEventListener("click", async (event) => {
   }
 });
 
+/* Swipe right to reply + long-press to react (touch), mirroring Messenger.
+   Desktop gets hover action buttons on each bubble instead. */
+let messageGesture = null;
+
+document.addEventListener("contextmenu", (event) => {
+  if (event.target.closest && event.target.closest(".message-bubble-wrap")) {
+    event.preventDefault();
+  }
+});
+
+document.addEventListener("pointerdown", (event) => {
+  if (currentView !== "chat") return;
+  const wrap = event.target.closest
+    ? event.target.closest(".message-bubble-wrap") : null;
+  if (!wrap || event.target.closest("button")) return;
+  const messageEl = wrap.closest(".message");
+  if (!messageEl || messageEl.classList.contains("pending-message")) return;
+  const message = findChatMessage(messageEl.dataset.messageId);
+  if (!message) return;
+  messageGesture = {
+    pointerId: event.pointerId,
+    message,
+    wrap,
+    messageEl,
+    startX: event.clientX,
+    startY: event.clientY,
+    dx: 0,
+    dy: 0,
+    longPressed: false,
+    timer: setTimeout(() => {
+      if (!messageGesture || messageGesture.message !== message) return;
+      if (Math.abs(messageGesture.dx) > 10 || Math.abs(messageGesture.dy) > 10) return;
+      messageGesture.longPressed = true;
+      if (navigator.vibrate) navigator.vibrate(10);
+      openMessageReactionPicker(message.id, wrap);
+    }, 480),
+  };
+});
+
+document.addEventListener("pointermove", (event) => {
+  const gesture = messageGesture;
+  if (!gesture || event.pointerId !== gesture.pointerId) return;
+  gesture.dx = event.clientX - gesture.startX;
+  gesture.dy = event.clientY - gesture.startY;
+  if (Math.abs(gesture.dx) > 10 || Math.abs(gesture.dy) > 10) {
+    clearTimeout(gesture.timer);
+  }
+  // Horizontal swipe: drag the bubble right and reveal the reply icon.
+  if (gesture.dx > 0 && Math.abs(gesture.dy) < Math.max(42, gesture.dx)) {
+    const shift = Math.min(gesture.dx, 84);
+    gesture.wrap.style.transform = `translateX(${shift}px)`;
+    gesture.wrap.style.transition = "none";
+    gesture.messageEl.style.setProperty(
+      "--swipe-progress", String(Math.min(1, gesture.dx / 56)));
+    gesture.messageEl.classList.add("swiping");
+  }
+});
+
+function endMessageGesture(event, cancelled = false) {
+  const gesture = messageGesture;
+  if (!gesture || event.pointerId !== gesture.pointerId) return;
+  clearTimeout(gesture.timer);
+  messageGesture = null;
+  gesture.wrap.style.transition = "transform 0.18s ease";
+  gesture.wrap.style.transform = "";
+  gesture.messageEl.classList.remove("swiping");
+  gesture.messageEl.style.removeProperty("--swipe-progress");
+  if (!cancelled && !gesture.longPressed &&
+      swipeReplyTriggered(gesture.dx, gesture.dy)) {
+    if (navigator.vibrate) navigator.vibrate(10);
+    setReplyTo(gesture.message);
+  }
+}
+document.addEventListener("pointerup", (event) => endMessageGesture(event));
+document.addEventListener("pointercancel", (event) => endMessageGesture(event, true));
+
 document.addEventListener("input", (event) => {
   const el = event.target;
   if (!el.matches) return;
@@ -2792,6 +3447,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     closeMenus();
     closeModal();
+    closeMessageReactionPicker();
     return;
   }
   const el = event.target;
@@ -3049,6 +3705,8 @@ document.addEventListener("submit", async (event) => {
       const content = input.value.trim();
       if (!content) return;
       const conversationId = form.dataset.conversation;
+      const replyTo = replyingTo && replyingTo.conversation_id === conversationId
+        ? replyingTo : null;
       // Optimistic bubble with a Sending… status, replaced on reload.
       const box = document.getElementById("chat-messages");
       let pendingEl = null;
@@ -3057,14 +3715,22 @@ document.addEventListener("submit", async (event) => {
         if (empty) empty.remove();
         const temp = {
           id: `pending-${Date.now()}`,
+          conversation_id: conversationId,
           sender_id: currentUser.id,
           content,
+          reply_to_id: replyTo ? replyTo.id : null,
           created_at: new Date().toISOString(),
           pending: true,
         };
         const wrap = document.createElement("div");
-        wrap.innerHTML = messagesHtml([temp], currentChatProfiles,
-          currentChatIsGroup, currentChatMembers);
+        wrap.innerHTML = messagesHtml(
+          replyTo ? [replyTo, temp] : [temp], currentChatProfiles,
+          currentChatIsGroup, currentChatMembers, currentMessageReactions);
+        if (replyTo && wrap.children.length > 1) {
+          // Only the pending bubble is appended; the quoted original is
+          // already in the list above.
+          wrap.firstElementChild.remove();
+        }
         pendingEl = wrap.firstElementChild;
         if (pendingEl) {
           pendingEl.classList.add("pending-message");
@@ -3073,19 +3739,30 @@ document.addEventListener("submit", async (event) => {
         }
       }
       resetTextBox(input);
+      setReplyTo(null);
       const sendBtn = document.getElementById("chat-send");
       if (sendBtn) sendBtn.disabled = true;
       form.classList.remove("has-text");
       input.focus();
-      const { error } = await db.from("messages").insert({
+      const payload = {
         conversation_id: conversationId,
         sender_id: currentUser.id,
         content,
-      });
+      };
+      if (replyTo) payload.reply_to_id = replyTo.id;
+      const { error } = await db.from("messages").insert(payload);
       if (error) {
         if (pendingEl) pendingEl.remove();
         input.value = content;
         autoGrow(input);
+        if (replyTo) setReplyTo(replyTo);
+        if (replyTo && isMissingChatUpgrade(error)) {
+          const sendBtn3 = document.getElementById("chat-send");
+          if (sendBtn3) sendBtn3.disabled = false;
+          form.classList.add("has-text");
+          chatUpgradeToast("Swipe to reply");
+          return;
+        }
         const sendBtn2 = document.getElementById("chat-send");
         if (sendBtn2) sendBtn2.disabled = false;
         form.classList.add("has-text");
