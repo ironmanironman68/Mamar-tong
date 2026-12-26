@@ -156,6 +156,13 @@ const ICON_PATHS = {
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5h0a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   userMinus: '<circle cx="10" cy="8" r="3.5"/><path d="M3.5 20c.8-3.2 3.4-5 6.5-5 1.5 0 2.9.4 4 1.2"/><path d="M16 18h6"/>',
   moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.8"/><path d="m21 15-5-5L5 21"/>',
+  film: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
+  mic: '<rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/><path d="M8.5 21h7"/>',
+  play: '<path d="m7 4.5 13 7.5-13 7.5z"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
+  download: '<path d="M12 4v11"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4 20h16"/>',
+  paperclip: '<path d="m20.5 11.5-8.2 8.2a5 5 0 0 1-7-7l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/>',
 };
 
 function icon(name, className = "icon") {
@@ -380,6 +387,621 @@ function confirmModal(title, body, confirmLabel = "Yes") {
   });
 }
 
+/* ---------------- Media (photos, videos, voice messages) ----------------
+   Files live in two PRIVATE Supabase Storage buckets and are shown only
+   through short-lived signed URLs:
+     post-media: <author_id>/<random>.<ext>
+     chat-media: <conversation_id>/<sender_id>/<random>.<ext>
+   Storage RLS (supabase/migrations/20261227_media.sql) decides who may
+   read each file; the database triggers stop a post/message pointing at
+   someone else's upload. One photo/video per post and one photo, video,
+   or voice clip per message (v1). Supabase free storage is 1 GB total,
+   so images are shrunk before upload and sizes are capped. */
+
+const MEDIA_LIMITS = {
+  image: 10 * 1024 * 1024,   // 10 MB
+  video: 50 * 1024 * 1024,   // 50 MB
+  audio: 10 * 1024 * 1024,   // 10 MB (voice notes are far smaller)
+};
+const MEDIA_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+const MEDIA_VIDEO_TYPES = ["video/mp4", "video/webm", "video/quicktime"];
+const MEDIA_AUDIO_TYPES = [
+  "audio/webm", "audio/ogg", "audio/mp4", "audio/x-m4a",
+  "audio/mpeg", "audio/wav", "audio/x-wav",
+];
+const VOICE_MAX_SECONDS = 120;
+
+let composerMedia = null;      // { file, type, url } picked in post composer
+let chatMedia = null;          // { file, type, url, duration } picked in chat
+let voiceRecorder = null;      // active MediaRecorder session, if any
+const pendingMediaSends = new Map(); // temp message id -> send payload (retry)
+const signedUrlCache = new Map();    // "bucket/path" -> { url, expiresAt }
+
+function isMissingMedia(error) {
+  const msg = (error && error.message) || String(error || "");
+  return /media_path|media_type|media_duration|post-media|chat-media|bucket not found|schema cache|Could not find the (table|function|column)/i.test(msg);
+}
+
+function mediaToast() {
+  toast("Photos, videos and voice messages are not set up yet — the owner needs to run the media update in Supabase.", true);
+}
+
+function mediaTypeOfFile(file) {
+  const type = (file && file.type || "").split(";")[0].trim().toLowerCase();
+  if (MEDIA_IMAGE_TYPES.includes(type)) return "image";
+  if (MEDIA_VIDEO_TYPES.includes(type)) return "video";
+  if (MEDIA_AUDIO_TYPES.includes(type)) return "audio";
+  return null;
+}
+
+function formatBytes(bytes) {
+  if (!bytes && bytes !== 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function mediaLabelForType(type) {
+  return type === "image" ? "Photo"
+    : type === "video" ? "Video"
+    : type === "audio" ? "Voice message" : "";
+}
+
+// Inbox preview / reply quote / search text for a message: the caption if
+// there is one, otherwise a plain label ("Photo", "Video", "Voice message").
+function messagePreviewText(message) {
+  if (!message) return "";
+  const label = mediaLabelForType(message.media_type);
+  const text = String(message.content || "").trim();
+  if (label && text) return `${label}: ${text}`;
+  return label || text;
+}
+
+function validateMediaFile(file, allowAudio = false) {
+  const type = mediaTypeOfFile(file);
+  if (!type || (type === "audio" && !allowAudio)) {
+    throw new Error(allowAudio
+      ? "That file type is not supported. Send a photo, video, or audio file."
+      : "That file type is not supported. Post a photo (JPG, PNG, WebP, GIF) or a video (MP4, WebM, MOV).");
+  }
+  if (file.size > MEDIA_LIMITS[type]) {
+    const cap = type === "video" ? "50 MB" : "10 MB";
+    throw new Error(type === "video"
+      ? `That video is ${formatBytes(file.size)} — videos can be up to ${cap}. Try a shorter clip.`
+      : `That ${type === "audio" ? "audio file" : "photo"} is ${formatBytes(file.size)} — the limit is ${cap}.`);
+  }
+  return type;
+}
+
+/* Shrink big photos before upload (max 1920px) to save the 1 GB free
+   storage. JPEG/WebP become JPEG; PNG stays PNG so transparency survives;
+   GIFs are left alone so animation survives. Any failure keeps the
+   original file. */
+async function compressImageFile(file) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return file;
+  try {
+    let bitmap = null;
+    let width = 0;
+    let height = 0;
+    if (typeof createImageBitmap === "function") {
+      bitmap = await createImageBitmap(file);
+      width = bitmap.width; height = bitmap.height;
+    } else {
+      const url = URL.createObjectURL(file);
+      try {
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+          img.onload = resolve; img.onerror = reject; img.src = url;
+        });
+        bitmap = img; width = img.naturalWidth; height = img.naturalHeight;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    const maxDim = 1920;
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    if (scale === 1 && file.size < 1500 * 1024) return file;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    if (bitmap.close) bitmap.close();
+    const outType = file.type === "image/png" ? "image/png" : "image/jpeg";
+    const blob = await new Promise((resolve) =>
+      canvas.toBlob(resolve, outType, 0.85));
+    if (!blob || (scale === 1 && blob.size >= file.size)) return file;
+    const ext = outType === "image/png" ? "png" : "jpg";
+    const name = file.name.replace(/\.[^.]+$/, "") + "." + ext;
+    return new File([blob], name, { type: outType });
+  } catch (e) {
+    return file;
+  }
+}
+
+async function prepareMediaFile(file, allowAudio = false) {
+  let type = validateMediaFile(file, allowAudio);
+  let prepared = file;
+  if (type === "image") {
+    prepared = await compressImageFile(file);
+    type = validateMediaFile(prepared, allowAudio);
+  }
+  return { file: prepared, type };
+}
+
+function mediaExtension(file) {
+  const fromName = /\.([A-Za-z0-9]{2,5})$/.exec(file.name || "");
+  if (fromName) return fromName[1].toLowerCase();
+  const map = {
+    "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
+    "image/gif": "gif", "video/mp4": "mp4", "video/webm": "webm",
+    "video/quicktime": "mov", "audio/webm": "webm", "audio/ogg": "ogg",
+    "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/mpeg": "mp3",
+    "audio/wav": "wav", "audio/x-wav": "wav",
+  };
+  return map[(file.type || "").split(";")[0]] || "bin";
+}
+
+function randomMediaFileName(file) {
+  const id = (crypto && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+  return `${id}.${mediaExtension(file)}`;
+}
+
+async function uploadMediaFile(bucket, path, file) {
+  const { error } = await db.storage.from(bucket).upload(path, file, {
+    contentType: (file.type || "application/octet-stream").split(";")[0],
+    upsert: false,
+  });
+  if (error) throw error;
+  return path;
+}
+
+async function removeMediaObject(bucket, path) {
+  if (!bucket || !path) return;
+  try {
+    await db.storage.from(bucket).remove([path]);
+  } catch (e) { /* best-effort cleanup only */ }
+  signedUrlCache.delete(`${bucket}/${path}`);
+}
+
+async function signedMediaUrl(bucket, path, download = false) {
+  const key = `${bucket}/${path}`;
+  const cached = signedUrlCache.get(key);
+  if (!download && cached && cached.expiresAt > Date.now() + 60000) {
+    return cached.url;
+  }
+  const options = download ? { download: true } : undefined;
+  const { data, error } = await db.storage.from(bucket)
+    .createSignedUrl(path, 3600, options);
+  if (error) throw error;
+  if (!download) {
+    signedUrlCache.set(key, {
+      url: data.signedUrl, expiresAt: Date.now() + 55 * 60 * 1000,
+    });
+  }
+  return data.signedUrl;
+}
+
+/* Fill in signed URLs for rendered media elements. Elements carry
+   data-media-bucket / data-media-path and no src until this runs, so a
+   private file is never linked publicly. Batched per bucket and cached. */
+let mediaHydrateQueued = false;
+function hydrateMedia(root = document) {
+  if (!db || !root || !root.querySelectorAll) return;
+  const els = [...root.querySelectorAll(
+    "[data-media-path]:not([data-media-loaded])")];
+  if (!els.length) return;
+  const byBucket = new Map();
+  els.forEach((el) => {
+    const bucket = el.dataset.mediaBucket;
+    if (!byBucket.has(bucket)) byBucket.set(bucket, []);
+    byBucket.get(bucket).push(el);
+  });
+  byBucket.forEach(async (bucketEls, bucket) => {
+    const paths = [...new Set(bucketEls.map((el) => el.dataset.mediaPath))];
+    const fresh = paths.filter((path) => {
+      const cached = signedUrlCache.get(`${bucket}/${path}`);
+      return !cached || cached.expiresAt <= Date.now() + 60000;
+    });
+    if (fresh.length) {
+      try {
+        const { data, error } = await db.storage.from(bucket)
+          .createSignedUrls(fresh, 3600);
+        if (error) throw error;
+        (data || []).forEach((row) => {
+          if (row.signedUrl) {
+            signedUrlCache.set(`${bucket}/${row.path}`, {
+              url: row.signedUrl, expiresAt: Date.now() + 55 * 60 * 1000,
+            });
+          }
+        });
+      } catch (e) { /* placeholders stay; text around them still works */ }
+    }
+    bucketEls.forEach((el) => {
+      const cached = signedUrlCache.get(`${bucket}/${el.dataset.mediaPath}`);
+      if (cached) {
+        el.src = cached.url;
+        el.dataset.mediaLoaded = "1";
+        el.classList.remove("media-unavailable");
+      } else {
+        el.classList.add("media-unavailable");
+        el.dataset.mediaLoaded = "error";
+      }
+    });
+  });
+}
+
+function queueHydrateMedia() {
+  if (mediaHydrateQueued) return;
+  mediaHydrateQueued = true;
+  setTimeout(() => {
+    mediaHydrateQueued = false;
+    hydrateMedia(document);
+  }, 30);
+}
+
+if (typeof MutationObserver === "function" && document.body) {
+  new MutationObserver(queueHydrateMedia)
+    .observe(document.body, { childList: true, subtree: true });
+}
+
+/* Rendered media blocks. Local (optimistic) media carries a blob URL in
+   local_media_url and renders immediately; saved media waits for its
+   signed URL via hydrateMedia. */
+function postMediaHtml(post) {
+  if (!post || !post.media_path || !post.media_type) return "";
+  const attrs = `data-media-bucket="post-media" data-media-path="${esc(post.media_path)}"`;
+  if (post.media_type === "video") {
+    return `<div class="post-media">
+      <video class="post-media-video" controls playsinline preload="metadata" ${attrs}
+        aria-label="Video post"></video>
+    </div>`;
+  }
+  return `<div class="post-media">
+    <button type="button" class="post-media-photo" data-action="open-lightbox"
+        data-bucket="post-media" data-path="${esc(post.media_path)}" data-type="image"
+        aria-label="View photo full screen">
+      <img alt="Photo post" loading="lazy" ${attrs}>
+    </button>
+  </div>`;
+}
+
+function voicePlayerHtml(message) {
+  const local = message.local_media_url || "";
+  const srcAttrs = local
+    ? `src="${esc(local)}"`
+    : `data-media-bucket="chat-media" data-media-path="${esc(message.media_path || "")}"`;
+  const duration = message.media_duration_seconds;
+  return `<span class="voice-player" data-voice-player>
+    <button type="button" class="voice-play-btn" data-action="voice-play"
+        aria-label="Play voice message">${icon("play", "icon icon-sm")}</button>
+    <span class="voice-track" aria-hidden="true">
+      <span class="voice-progress-fill"></span>
+    </span>
+    <span class="voice-time">${esc(duration ? formatDuration(duration) : "0:00")}</span>
+    <button type="button" class="voice-speed-btn" data-action="voice-speed"
+        aria-label="Playback speed">1×</button>
+    <audio class="voice-audio" preload="metadata" playsinline ${srcAttrs}></audio>
+  </span>`;
+}
+
+function messageMediaHtml(message) {
+  if (!message || !message.media_type) return "";
+  if (!message.media_path && !message.local_media_url) return "";
+  const local = message.local_media_url || "";
+  const attrs = local
+    ? `src="${esc(local)}"`
+    : `data-media-bucket="chat-media" data-media-path="${esc(message.media_path)}"`;
+  const progress = message.pending
+    ? `<span class="media-upload-progress" aria-hidden="true"><span></span></span>`
+    : "";
+  if (message.media_type === "audio") {
+    return `${voicePlayerHtml(message)}${progress}`;
+  }
+  if (message.media_type === "video") {
+    return `<span class="message-media">
+      <video class="message-media-video" controls playsinline preload="metadata" ${attrs}
+        aria-label="Video message"></video>${progress}
+    </span>`;
+  }
+  const lightboxAttrs = message.media_path
+    ? `data-action="open-lightbox" data-bucket="chat-media"
+       data-path="${esc(message.media_path)}" data-type="image"`
+    : "";
+  return `<span class="message-media">
+    <button type="button" class="message-media-photo" ${lightboxAttrs}
+        aria-label="View photo full screen">
+      <img alt="Photo message" loading="lazy" ${attrs}>
+    </button>${progress}
+  </span>`;
+}
+
+async function openMediaLightbox(bucket, path, type) {
+  openModal(`<div class="media-lightbox">${loadingHtml("Loading…")}</div>`);
+  try {
+    const [url, downloadUrl] = await Promise.all([
+      signedMediaUrl(bucket, path),
+      signedMediaUrl(bucket, path, true).catch(() => ""),
+    ]);
+    const body = type === "video"
+      ? `<video class="media-lightbox-video" controls playsinline autoplay src="${esc(url)}"></video>`
+      : `<img class="media-lightbox-img" alt="Photo" src="${esc(url)}">`;
+    openModal(`<div class="media-lightbox">
+      ${body}
+      <div class="modal-actions">
+        ${downloadUrl ? `<a class="btn" href="${esc(downloadUrl)}" download
+          target="_blank" rel="noopener">${icon("download", "icon icon-sm")} Download</a>` : ""}
+        <button type="button" class="btn btn-primary" data-close-modal-button>Close</button>
+      </div>
+    </div>`);
+  } catch (error) {
+    closeModal();
+    if (isMissingMedia(error)) mediaToast();
+    else toast("That media could not be loaded. It may have been deleted.", true);
+  }
+}
+
+/* Voice player controls (event delegation; audio events do not bubble,
+   so these listen in the capture phase). */
+function voicePlayerParts(audio) {
+  const player = audio.closest("[data-voice-player]");
+  if (!player) return null;
+  return {
+    player,
+    playBtn: player.querySelector(".voice-play-btn"),
+    fill: player.querySelector(".voice-progress-fill"),
+    time: player.querySelector(".voice-time"),
+  };
+}
+
+function syncVoicePlayer(audio) {
+  const parts = voicePlayerParts(audio);
+  if (!parts) return;
+  const playing = !audio.paused && !audio.ended;
+  if (parts.playBtn) {
+    parts.playBtn.innerHTML = icon(playing ? "pause" : "play", "icon icon-sm");
+    parts.playBtn.setAttribute("aria-label",
+      playing ? "Pause voice message" : "Play voice message");
+  }
+  const duration = Number.isFinite(audio.duration) && audio.duration > 0
+    ? audio.duration : 0;
+  if (parts.fill) {
+    parts.fill.style.width = duration
+      ? `${Math.min(100, (audio.currentTime / duration) * 100)}%` : "0%";
+  }
+  if (parts.time) {
+    parts.time.textContent = playing || audio.currentTime > 0
+      ? formatDuration(audio.currentTime)
+      : formatDuration(duration);
+  }
+}
+
+["play", "pause", "timeupdate", "loadedmetadata", "ended"].forEach((name) => {
+  document.addEventListener(name, (event) => {
+    const el = event.target;
+    if (!el || !el.classList || !el.classList.contains("voice-audio")) return;
+    if (name === "play") {
+      document.querySelectorAll(".voice-audio").forEach((other) => {
+        if (other !== el && !other.paused) other.pause();
+      });
+    }
+    if (name === "ended") el.currentTime = 0;
+    syncVoicePlayer(el);
+  }, true);
+});
+
+/* ---------------- Voice recording ---------------- */
+
+function voiceMimeType() {
+  if (typeof MediaRecorder === "undefined") return "";
+  const candidates = [
+    "audio/webm;codecs=opus", "audio/webm", "audio/mp4",
+    "audio/ogg;codecs=opus", "audio/ogg",
+  ];
+  return candidates.find((type) =>
+    MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(type)) || "";
+}
+
+function renderVoiceRecordBar() {
+  const bar = document.getElementById("voice-record-bar");
+  if (!bar) return;
+  if (!voiceRecorder) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  bar.hidden = false;
+  bar.innerHTML = `
+    <span class="voice-record-dot" aria-hidden="true"></span>
+    <span class="voice-record-time" id="voice-record-time">0:00</span>
+    <span class="voice-record-bars" aria-hidden="true">
+      <span></span><span></span><span></span><span></span><span></span>
+      <span></span><span></span><span></span><span></span><span></span>
+    </span>
+    <button type="button" class="chat-icon-btn voice-record-cancel"
+        data-action="voice-record-cancel" aria-label="Cancel recording"
+        title="Cancel">${icon("trash", "icon icon-sm")}</button>
+    <button type="button" class="btn btn-small btn-primary voice-record-send"
+        data-action="voice-record-send">${icon("send", "icon icon-sm")} Send</button>`;
+}
+
+async function startVoiceRecording() {
+  if (voiceRecorder) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia ||
+      typeof MediaRecorder === "undefined") {
+    toast("Voice messages are not supported in this browser.", true);
+    return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    toast(error && error.name === "NotAllowedError"
+      ? "Microphone permission was denied. Allow microphone access in your browser to send voice messages."
+      : "Could not start the microphone. Check that another app is not using it.", true);
+    return;
+  }
+  const mimeType = voiceMimeType();
+  const recorder = new MediaRecorder(stream,
+    mimeType ? { mimeType } : undefined);
+  const session = {
+    recorder,
+    stream,
+    chunks: [],
+    startedAt: Date.now(),
+    discard: false,
+    sendOnStop: false,
+    timer: null,
+    autoStop: null,
+  };
+  voiceRecorder = session;
+  recorder.addEventListener("dataavailable", (event) => {
+    if (event.data && event.data.size) session.chunks.push(event.data);
+  });
+  recorder.addEventListener("stop", () => {
+    const duration = Math.min(VOICE_MAX_SECONDS,
+      Math.max(0.1, (Date.now() - session.startedAt) / 1000));
+    const baseType = (recorder.mimeType || mimeType || "audio/webm")
+      .split(";")[0];
+    const blob = new Blob(session.chunks, { type: baseType });
+    cleanupVoiceRecorder(session);
+    if (session.discard || !blob.size) {
+      if (!session.discard) toast("That recording was empty. Try again.", true);
+      return;
+    }
+    const ext = mediaExtension({ name: "", type: baseType });
+    const file = new File([blob], `voice-message.${ext}`, { type: baseType });
+    if (session.sendOnStop) {
+      const form = document.getElementById("chat-form");
+      const replyTo = replyingTo && form &&
+        replyingTo.conversation_id === form.dataset.conversation
+        ? replyingTo : null;
+      setReplyTo(null);
+      sendChatMessage({
+        conversationId: form ? form.dataset.conversation : currentParams.id,
+        content: "", file, mediaType: "audio", duration, replyTo,
+      }).catch((error) => toast(friendlyError(error), true));
+    } else {
+      // Auto-stopped at the 2-minute cap: leave it in the composer
+      // preview so Iron chooses when to send.
+      setChatMedia({ file, type: "audio", duration });
+      toast("Recording stopped at 2 minutes — tap send when ready.");
+    }
+  });
+  recorder.start(250);
+  renderVoiceRecordBar();
+  session.timer = setInterval(() => {
+    const el = document.getElementById("voice-record-time");
+    if (el) {
+      el.textContent = formatDuration((Date.now() - session.startedAt) / 1000);
+    }
+  }, 250);
+  session.autoStop = setTimeout(() => {
+    if (voiceRecorder === session && recorder.state !== "inactive") {
+      recorder.stop();
+    }
+  }, VOICE_MAX_SECONDS * 1000);
+}
+
+function cleanupVoiceRecorder(session) {
+  clearInterval(session.timer);
+  clearTimeout(session.autoStop);
+  session.stream.getTracks().forEach((track) => track.stop());
+  if (voiceRecorder === session) voiceRecorder = null;
+  renderVoiceRecordBar();
+}
+
+function stopVoiceRecording({ discard = false, send = false } = {}) {
+  const session = voiceRecorder;
+  if (!session) return;
+  session.discard = discard;
+  session.sendOnStop = send;
+  if (session.recorder.state !== "inactive") session.recorder.stop();
+  else cleanupVoiceRecorder(session);
+}
+
+function audioFileDuration(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    audio.preload = "metadata";
+    audio.onloadedmetadata = () => {
+      const duration = Number.isFinite(audio.duration) ? audio.duration : null;
+      URL.revokeObjectURL(url);
+      resolve(duration);
+    };
+    audio.onerror = () => { URL.revokeObjectURL(url); reject(new Error("audio")); };
+    audio.src = url;
+  });
+}
+
+/* ---------------- Composer media previews ---------------- */
+
+function mediaPreviewHtml(media, removeAction) {
+  if (!media) return "";
+  const { file, type, url, duration } = media;
+  const thumb = type === "image"
+    ? `<img class="media-preview-thumb" alt="" src="${esc(url)}">`
+    : type === "video"
+      ? `<video class="media-preview-thumb" muted playsinline preload="metadata" src="${esc(url)}"></video>`
+      : `<span class="media-preview-audio">${icon("mic")}</span>`;
+  const label = type === "audio"
+    ? `Voice message${duration ? ` · ${formatDuration(duration)}` : ""}`
+    : `${mediaLabelForType(type)} · ${formatBytes(file.size)}`;
+  return `<div class="media-preview">
+    ${thumb}
+    <span class="media-preview-info">
+      <span class="media-preview-name truncate" title="${esc(file.name)}">${esc(file.name)}</span>
+      <span class="media-preview-meta">${esc(label)}</span>
+      <span class="media-upload-progress" hidden aria-hidden="true"><span></span></span>
+    </span>
+    <button type="button" class="chat-icon-btn media-preview-remove"
+        data-action="${removeAction}" aria-label="Remove attachment"
+        title="Remove">${icon("x", "icon icon-sm")}</button>
+  </div>`;
+}
+
+function setComposerMedia(media) {
+  if (composerMedia && composerMedia.url) {
+    URL.revokeObjectURL(composerMedia.url);
+  }
+  composerMedia = media
+    ? { ...media, url: URL.createObjectURL(media.file) } : null;
+  const box = document.getElementById("composer-media-preview");
+  if (box) {
+    box.innerHTML = mediaPreviewHtml(composerMedia, "composer-media-remove");
+    box.hidden = !composerMedia;
+  }
+}
+
+function setChatMedia(media) {
+  if (chatMedia && chatMedia.url) URL.revokeObjectURL(chatMedia.url);
+  chatMedia = media
+    ? { ...media, url: URL.createObjectURL(media.file) } : null;
+  const box = document.getElementById("chat-media-preview");
+  if (box) {
+    box.innerHTML = mediaPreviewHtml(chatMedia, "chat-media-remove");
+    box.hidden = !chatMedia;
+  }
+  updateChatSendState();
+}
+
+function updateChatSendState() {
+  const input = document.getElementById("chat-input");
+  const send = document.getElementById("chat-send");
+  const form = document.getElementById("chat-form");
+  const hasText = Boolean(input && input.value.trim().length > 0);
+  const ready = hasText || Boolean(chatMedia);
+  if (send) send.disabled = !ready;
+  if (form) form.classList.toggle("has-text", ready);
+}
+
 /* ---------------- Data helpers ---------------- */
 
 async function fetchProfiles(ids) {
@@ -530,7 +1152,8 @@ function postHtml(item) {
             <div class="post-meta">${esc(timeAgo(shared.created_at))}</div>
           </div>
         </div>
-        <p class="post-content">${esc(shared.content)}</p>
+        ${shared.content ? `<p class="post-content">${esc(shared.content)}</p>` : ""}
+        ${postMediaHtml(shared)}
       </div>`;
     } else {
       sharedHtml = `<div class="shared-post unavailable">
@@ -553,10 +1176,11 @@ function postHtml(item) {
       </div>
       ${post.author_id === currentUser.id
         ? `<button type="button" class="btn btn-small btn-ghost" data-action="edit-post" data-id="${esc(post.id)}" aria-label="Edit post" title="Edit post">${icon("edit", "icon icon-sm")} Edit</button>
-           <button type="button" class="btn btn-small btn-ghost btn-icon-only" data-action="delete-post" data-id="${esc(post.id)}" aria-label="Delete post" title="Delete post">${icon("trash", "icon icon-sm")}</button>`
+           <button type="button" class="btn btn-small btn-ghost btn-icon-only" data-action="delete-post" data-id="${esc(post.id)}" data-media-path="${esc(post.media_path || "")}" aria-label="Delete post" title="Delete post">${icon("trash", "icon icon-sm")}</button>`
         : ""}
     </div>
     ${post.content ? `<p class="post-content">${esc(post.content)}</p>` : ""}
+    ${postMediaHtml(post)}
     ${sharedHtml}
     ${reactionTotal ? `<button type="button" class="reaction-counts" data-action="view-reactions"
         data-id="${esc(post.id)}" aria-label="See who reacted (${reactionTotal})"
@@ -657,7 +1281,13 @@ function composerHtml() {
         <textarea id="composer-text" class="auto-grow" maxlength="5000" rows="1" data-max-height="220"
           placeholder="What's on your mind, ${esc(firstName)}?"></textarea>
       </div>
+      <div id="composer-media-preview" ${composerMedia ? "" : "hidden"}>${mediaPreviewHtml(composerMedia, "composer-media-remove")}</div>
       <div class="composer-row">
+        <button type="button" class="btn btn-small composer-attach" data-action="composer-media-attach"
+          aria-label="Add a photo or video">${icon("image", "icon icon-sm")} Photo/Video</button>
+        <input id="composer-media-input" type="file" class="visually-hidden"
+          accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+          aria-label="Choose a photo or video">
         <label class="visibility-label" for="composer-visibility">
           ${icon("globe", "icon icon-sm")} Who can see this?</label>
         <select id="composer-visibility">
@@ -665,8 +1295,9 @@ function composerHtml() {
           <option value="friends">Friends only</option>
         </select>
         <span class="spacer"></span>
-        <button type="submit" class="btn btn-primary">${icon("send", "icon icon-sm")} Post</button>
+        <button type="submit" class="btn btn-primary" id="composer-submit">${icon("send", "icon icon-sm")} Post</button>
       </div>
+      <p class="composer-media-hint">One photo (up to 10 MB, shrunk automatically) or video (up to 50 MB) per post. Caption optional.</p>
     </form>
   </section>`;
 }
@@ -1149,7 +1780,7 @@ function conversationRowsHtml(conversations, activeId = "", query = "") {
           new Map(item.members.map((m) => [m.id, m])), item.memberRows || [])
       : "";
     const preview = lastMessage
-      ? `${lastMessage.sender_id === currentUser.id ? "You: " : senderName ? `${senderName.split(" ")[0]}: ` : ""}${lastMessage.content}`
+      ? `${lastMessage.sender_id === currentUser.id ? "You: " : senderName ? `${senderName.split(" ")[0]}: ` : ""}${messagePreviewText(lastMessage)}`
       : "No messages yet — say salaam!";
     const avatar = conversation.is_group
       ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
@@ -1204,7 +1835,7 @@ function filterConversations(conversations, query) {
   return conversations.filter((item) => {
     const haystack = [
       item.title,
-      item.lastMessage ? item.lastMessage.content : "",
+      item.lastMessage ? messagePreviewText(item.lastMessage) : "",
       ...item.members.map((m) => `${m.display_name} ${m.username}`),
       ...(item.memberRows || []).map((m) => m.nickname || ""),
     ].join(" ").toLowerCase();
@@ -1366,7 +1997,7 @@ function quotedMessageHtml(message, messagesById, profiles, memberRows) {
       data-action="jump-message" data-id="${esc(original.id)}"
       aria-label="Jump to the message from ${esc(name)}">
     <span class="message-quote-name">${esc(name)}</span>
-    <span class="message-quote-text">${esc(messageSnippet(original.content, 110))}</span>
+    <span class="message-quote-text">${esc(messageSnippet(messagePreviewText(original), 110))}</span>
   </button>`;
 }
 
@@ -1410,7 +2041,7 @@ function messagesHtml(messages, profiles, isGroup, memberRows = currentChatMembe
       ${mine ? "" : `<span class="message-avatar-slot">${groupEnd ? avatarHtml(sender, "sm") : ""}</span>`}
       <div class="message-main">
         ${!mine && isGroup && groupStart ? `<div class="message-sender truncate" title="${esc(senderName)}">${esc(senderName)}</div>` : ""}
-        <div class="message-bubble-wrap"><div class="message-bubble">${quotedMessageHtml(message, messagesById, profiles, memberRows)}<span class="message-text">${esc(String(message.content || "").trim())}</span></div>
+        <div class="message-bubble-wrap"><div class="message-bubble ${message.media_type ? "has-media" : ""}">${quotedMessageHtml(message, messagesById, profiles, memberRows)}${messageMediaHtml(message)}${String(message.content || "").trim() ? `<span class="message-text">${esc(String(message.content || "").trim())}</span>` : ""}</div>
           ${message.pending ? "" : `<span class="message-actions">
             <button type="button" class="message-action-btn" data-action="message-react-picker"
               data-id="${esc(message.id)}" aria-label="React to message" title="React">${icon("smile", "icon icon-sm")}</button>
@@ -1576,12 +2207,131 @@ function setReplyTo(message) {
   bar.innerHTML = `
     <span class="reply-preview-text">
       <strong>Replying to ${esc(name)}</strong>
-      <span>${esc(messageSnippet(replyingTo.content, 120))}</span>
+      <span>${esc(messageSnippet(messagePreviewText(replyingTo), 120))}</span>
     </span>
     <button type="button" class="chat-icon-btn reply-cancel" data-action="cancel-reply"
       aria-label="Cancel reply" title="Cancel reply">${icon("x", "icon icon-sm")}</button>`;
   const input = document.getElementById("chat-input");
   if (input) input.focus();
+}
+
+/* Send one chat message (text, media, or media + caption) with an
+   optimistic bubble. Media uploads first, then the message row is
+   inserted pointing at it; if the insert fails the uploaded file is
+   removed again. Failed media sends stay in the chat with Retry /
+   Remove so a flaky connection does not lose the photo or voice note. */
+function appendPendingMessage(temp, replyTo) {
+  const box = document.getElementById("chat-messages");
+  if (!box) return null;
+  const empty = box.querySelector(".empty-state");
+  if (empty) empty.remove();
+  const wrap = document.createElement("div");
+  wrap.innerHTML = messagesHtml(
+    replyTo ? [replyTo, temp] : [temp], currentChatProfiles,
+    currentChatIsGroup, currentChatMembers, currentMessageReactions);
+  if (replyTo && wrap.children.length > 1) {
+    // Only the pending bubble is appended; the quoted original is
+    // already in the list above.
+    wrap.firstElementChild.remove();
+  }
+  const pendingEl = wrap.firstElementChild;
+  if (pendingEl) {
+    pendingEl.classList.add("pending-message");
+    box.appendChild(pendingEl);
+    box.scrollTop = box.scrollHeight;
+  }
+  return pendingEl;
+}
+
+function markPendingMessageFailed(tempId, error) {
+  const el = document.querySelector(
+    `.message[data-message-id="${CSS.escape(tempId)}"]`);
+  if (!el) return;
+  el.classList.add("failed-message");
+  const progress = el.querySelector(".media-upload-progress");
+  if (progress) progress.remove();
+  const main = el.querySelector(".message-main");
+  if (!main || main.querySelector(".message-failed-bar")) return;
+  const bar = document.createElement("div");
+  bar.className = "message-failed-bar";
+  bar.innerHTML = `
+    <span>${isMissingMedia(error)
+      ? "Media is not set up yet."
+      : "Couldn't send."}</span>
+    <button type="button" class="btn btn-small" data-action="retry-media-message"
+      data-id="${esc(tempId)}">${icon("refresh", "icon icon-xs")} Retry</button>
+    <button type="button" class="btn btn-small btn-ghost"
+      data-action="remove-pending-message" data-id="${esc(tempId)}">Remove</button>`;
+  main.appendChild(bar);
+}
+
+async function sendChatMessage({
+  conversationId, content = "", file = null, mediaType = null,
+  duration = null, replyTo = null,
+}) {
+  const tempId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const localUrl = file ? URL.createObjectURL(file) : "";
+  const temp = {
+    id: tempId,
+    conversation_id: conversationId,
+    sender_id: currentUser.id,
+    content,
+    reply_to_id: replyTo ? replyTo.id : null,
+    media_type: mediaType,
+    media_path: null,
+    local_media_url: localUrl,
+    media_duration_seconds: duration,
+    created_at: new Date().toISOString(),
+    pending: true,
+  };
+  if (file) {
+    pendingMediaSends.set(tempId, {
+      conversationId, content, file, mediaType, duration, replyTo, localUrl,
+    });
+  }
+  const pendingEl = appendPendingMessage(temp, replyTo);
+
+  let uploadedPath = "";
+  try {
+    const payload = {
+      conversation_id: conversationId,
+      sender_id: currentUser.id,
+      content,
+    };
+    if (replyTo) payload.reply_to_id = replyTo.id;
+    if (file) {
+      uploadedPath =
+        `${conversationId}/${currentUser.id}/${randomMediaFileName(file)}`;
+      await uploadMediaFile("chat-media", uploadedPath, file);
+      payload.media_path = uploadedPath;
+      payload.media_type = mediaType;
+      if (mediaType === "audio" && duration) {
+        payload.media_duration_seconds = Math.round(duration * 10) / 10;
+      }
+    }
+    const { error } = await db.from("messages").insert(payload);
+    if (error) throw error;
+  } catch (error) {
+    if (uploadedPath) removeMediaObject("chat-media", uploadedPath);
+    if (file) {
+      markPendingMessageFailed(tempId, error);
+      if (isMissingMedia(error)) mediaToast();
+      else toast("That media could not be sent. Tap Retry to try again.", true);
+      return { ok: false, error, tempId };
+    }
+    if (pendingEl) pendingEl.remove();
+    return { ok: false, error, tempId };
+  }
+
+  pendingMediaSends.delete(tempId);
+  if (localUrl) URL.revokeObjectURL(localUrl);
+  if (pendingEl) pendingEl.remove();
+  chatRenderSignature = "";
+  await loadChatMessages(conversationId, currentChatIsGroup,
+    { force: true, scrollToLatest: true });
+  await db.rpc("mark_conversation_read", { conv_id: conversationId });
+  refreshBadges();
+  return { ok: true, tempId };
 }
 
 async function loadChatMessages(conversationId, isGroup, options = {}) {
@@ -1639,7 +2389,7 @@ async function loadChatMessages(conversationId, isGroup, options = {}) {
   const box = document.getElementById("chat-messages");
   if (!box || currentView !== "chat" || currentParams.id !== conversationId) return;
   const signature = JSON.stringify([
-    messages.map((m) => [m.id, m.content, m.reply_to_id || ""]),
+    messages.map((m) => [m.id, m.content, m.reply_to_id || "", m.media_path || "", m.media_type || ""]),
     memberRows.map((m) => [m.user_id, m.last_read_at, m.last_delivered_at || "", m.nickname || ""]),
     reactionRows.map((r) => [r.message_id, r.user_id, r.reaction]),
     currentConversation ? chatThemeKey(currentConversation) : "default",
@@ -1777,6 +2527,8 @@ async function renderChat(params = {}) {
   const conversationId = params.id;
   chatRenderSignature = "";
   replyingTo = null;
+  stopVoiceRecording({ discard: true });
+  if (chatMedia) setChatMedia(null);
   closeMessageReactionPicker();
   viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}${loadingHtml("Opening chat…")}`;
 
@@ -1850,11 +2602,20 @@ async function renderChat(params = {}) {
         </div>
         <div class="chat-messages" id="chat-messages">${loadingHtml("Loading messages…")}</div>
         <div class="reply-preview" id="reply-preview" hidden></div>
+        <div class="chat-media-preview" id="chat-media-preview" hidden></div>
+        <div class="voice-record-bar" id="voice-record-bar" hidden></div>
         <form class="chat-form" id="chat-form" data-conversation="${esc(conversation.id)}">
+          <button type="button" class="chat-icon-btn chat-attach-btn" data-action="chat-media-attach"
+            aria-label="Send a photo, video, or audio file" title="Photo / video / audio">${icon("image")}</button>
+          <input id="chat-media-input" type="file" class="visually-hidden"
+            accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,audio/*"
+            aria-label="Choose a photo, video, or audio file">
           <label class="visually-hidden" for="chat-input">Write a message</label>
           <textarea id="chat-input" class="auto-grow" rows="1" data-max-height="160"
             maxlength="4000" autocomplete="off"
             placeholder="Message…" enterkeyhint="send"></textarea>
+          <button type="button" class="chat-icon-btn chat-mic-btn" data-action="voice-record-start"
+            aria-label="Record a voice message" title="Voice message">${icon("mic")}</button>
           <button type="submit" class="chat-send" id="chat-send" disabled
             aria-label="Send message" title="Send">${icon("send")}</button>
         </form>
@@ -2044,7 +2805,7 @@ function adminOverviewHtml(o) {
       })}
       <div class="admin-row-info">
         <a class="post-author truncate" href="#/post/${esc(post.id)}"
-          title="Open post">${esc(post.snippet || "(shared post)")}</a>
+          title="Open post">${esc(post.snippet || "(photo, video, or shared post)")}</a>
         <div class="sub truncate">${esc(post.author_display_name || "")}
           @${esc(post.author_username || "unknown")} ·
           ${esc(timeAgo(post.created_at))} ·
@@ -2684,6 +3445,7 @@ async function navigate(viewName, params = {}, options = {}) {
     chatPollTimer = null;
     replyingTo = null;
     closeMessageReactionPicker();
+    stopVoiceRecording({ discard: true });
   }
   document.body.dataset.page = viewName;
   viewEl.dataset.page = viewName;
@@ -3008,13 +3770,16 @@ async function openEditPostModal(postId) {
   }
 
   const isShared = Boolean(post.shared_post_id);
+  const hasMedia = Boolean(post.media_path);
   openModal(`<h2>Edit post</h2>
-    <form id="edit-post-form" data-post="${esc(post.id)}" data-shared="${isShared ? "1" : ""}">
+    <form id="edit-post-form" data-post="${esc(post.id)}" data-shared="${isShared ? "1" : ""}" data-has-media="${hasMedia ? "1" : ""}">
       <div class="field">
         <label for="edit-post-content">${isShared ? "Your words about this share" : "Post"}</label>
         <textarea id="edit-post-content" class="auto-grow" data-max-height="260" maxlength="5000" rows="2"
           placeholder="${isShared ? "Say something about this post…" : "What's on your mind?"}">${esc(post.content)}</textarea>
       </div>
+      ${hasMedia ? `${postMediaHtml(post)}
+      <p class="hint">Your ${post.media_type === "video" ? "video" : "photo"} stays on this post. To change it, delete the post and post again.</p>` : ""}
       <div class="field">
         <label for="edit-post-visibility">Who can see this post?</label>
         <select id="edit-post-visibility">
@@ -3332,6 +4097,9 @@ document.addEventListener("click", async (event) => {
         if (!ok) break;
         const { error } = await db.from("posts").delete().eq("id", id);
         if (error) throw error;
+        if (btn.dataset.mediaPath) {
+          removeMediaObject("post-media", btn.dataset.mediaPath);
+        }
         toast("Post deleted.");
         navigate(currentView, currentParams);
         break;
@@ -3389,6 +4157,98 @@ document.addEventListener("click", async (event) => {
       case "cancel-reply":
         setReplyTo(null);
         break;
+
+      case "composer-media-attach": {
+        const input = document.getElementById("composer-media-input");
+        if (input) input.click();
+        break;
+      }
+
+      case "composer-media-remove":
+        setComposerMedia(null);
+        break;
+
+      case "chat-media-attach": {
+        const input = document.getElementById("chat-media-input");
+        if (input) input.click();
+        break;
+      }
+
+      case "chat-media-remove":
+        setChatMedia(null);
+        break;
+
+      case "open-lightbox":
+        await openMediaLightbox(btn.dataset.bucket, btn.dataset.path,
+          btn.dataset.type);
+        break;
+
+      case "voice-record-start":
+        await startVoiceRecording();
+        break;
+
+      case "voice-record-cancel":
+        stopVoiceRecording({ discard: true });
+        break;
+
+      case "voice-record-send":
+        stopVoiceRecording({ send: true });
+        break;
+
+      case "voice-play": {
+        const player = btn.closest("[data-voice-player]");
+        const audio = player && player.querySelector(".voice-audio");
+        if (audio) {
+          if (!audio.src && audio.dataset.mediaPath) {
+            try {
+              audio.src = await signedMediaUrl("chat-media",
+                audio.dataset.mediaPath);
+              audio.dataset.mediaLoaded = "1";
+            } catch (e) {
+              toast("That voice message could not be loaded.", true);
+              break;
+            }
+          }
+          if (audio.paused) audio.play().catch(() => {});
+          else audio.pause();
+        }
+        break;
+      }
+
+      case "voice-speed": {
+        const player = btn.closest("[data-voice-player]");
+        const audio = player && player.querySelector(".voice-audio");
+        if (audio) {
+          const speeds = [1, 1.5, 2];
+          const next = speeds[(speeds.indexOf(audio.playbackRate) + 1) % speeds.length] || 1;
+          audio.playbackRate = next;
+          btn.textContent = `${next}×`;
+        }
+        break;
+      }
+
+      case "retry-media-message": {
+        const stored = pendingMediaSends.get(id);
+        const el = document.querySelector(
+          `.message[data-message-id="${CSS.escape(id)}"]`);
+        if (el) el.remove();
+        pendingMediaSends.delete(id);
+        if (stored) {
+          if (stored.localUrl) URL.revokeObjectURL(stored.localUrl);
+          await sendChatMessage(stored);
+        }
+        break;
+      }
+
+      case "remove-pending-message": {
+        const stored = pendingMediaSends.get(id);
+        if (stored && stored.localUrl) URL.revokeObjectURL(stored.localUrl);
+        pendingMediaSends.delete(id);
+        const el = document.querySelector(
+          `.message[data-message-id="${CSS.escape(id)}"]`);
+        if (el) el.remove();
+        break;
+      }
 
       case "jump-message": {
         const target = document.querySelector(
@@ -3569,7 +4429,8 @@ document.addEventListener("pointerdown", (event) => {
   if (currentView !== "chat") return;
   const wrap = event.target.closest
     ? event.target.closest(".message-bubble-wrap") : null;
-  if (!wrap || event.target.closest("button")) return;
+  if (!wrap || event.target.closest(
+    "button, video, audio, input, .voice-player, .message-failed-bar")) return;
   const messageEl = wrap.closest(".message");
   if (!messageEl || messageEl.classList.contains("pending-message")) return;
   const message = findChatMessage(messageEl.dataset.messageId);
@@ -3635,13 +4496,7 @@ document.addEventListener("input", (event) => {
   const el = event.target;
   if (!el.matches) return;
   if (el.matches("textarea.auto-grow")) autoGrow(el);
-  if (el.id === "chat-input") {
-    const send = document.getElementById("chat-send");
-    const hasText = el.value.trim().length > 0;
-    if (send) send.disabled = !hasText;
-    const form = document.getElementById("chat-form");
-    if (form) form.classList.toggle("has-text", hasText);
-  }
+  if (el.id === "chat-input") updateChatSendState();
   if (el.id === "admin-user-search") {
     adminUserQuery = el.value;
     const list = document.getElementById("admin-users-list");
@@ -3672,8 +4527,26 @@ document.addEventListener("input", (event) => {
   }
 });
 
-document.addEventListener("change", (event) => {
+document.addEventListener("change", async (event) => {
   const el = event.target;
+  if (el && (el.id === "composer-media-input" || el.id === "chat-media-input")) {
+    const file = el.files && el.files[0];
+    el.value = "";
+    if (!file) return;
+    try {
+      const prepared = await prepareMediaFile(
+        file, el.id === "chat-media-input");
+      let duration = null;
+      if (prepared.type === "audio") {
+        duration = await audioFileDuration(prepared.file).catch(() => null);
+      }
+      if (el.id === "composer-media-input") setComposerMedia(prepared);
+      else setChatMedia({ ...prepared, duration });
+    } catch (error) {
+      toast(error.message || "That file could not be attached.", true);
+    }
+    return;
+  }
   if (el && el.id === "admin-user-sort") {
     adminUserSort = el.value || "newest";
     const list = document.getElementById("admin-users-list");
@@ -3848,13 +4721,44 @@ document.addEventListener("submit", async (event) => {
       event.preventDefault();
       const content = document.getElementById("composer-text").value.trim();
       const visibility = document.getElementById("composer-visibility").value;
-      if (!content) { toast("Write something first.", true); return; }
+      if (!content && !composerMedia) {
+        toast("Write something, or add a photo or video first.", true);
+        return;
+      }
       setBusy(true);
-      const { error } = await db.from("posts").insert({
-        author_id: currentUser.id, content, visibility,
-      });
-      if (error) throw error;
+      const submitBtnEl = document.getElementById("composer-submit");
+      const progress = document.querySelector(
+        "#composer-media-preview .media-upload-progress");
+      let uploadedPath = "";
+      try {
+        const payload = { author_id: currentUser.id, content, visibility };
+        if (composerMedia) {
+          if (submitBtnEl) submitBtnEl.textContent = "Uploading…";
+          if (progress) progress.hidden = false;
+          uploadedPath =
+            `${currentUser.id}/${randomMediaFileName(composerMedia.file)}`;
+          await uploadMediaFile("post-media", uploadedPath, composerMedia.file);
+          payload.media_path = uploadedPath;
+          payload.media_type = composerMedia.type;
+        }
+        if (submitBtnEl) submitBtnEl.textContent = "Posting…";
+        const { error } = await db.from("posts").insert(payload);
+        if (error) throw error;
+      } catch (error) {
+        if (uploadedPath) removeMediaObject("post-media", uploadedPath);
+        if (progress) progress.hidden = true;
+        setBusy(false);
+        if (submitBtnEl) {
+          submitBtnEl.innerHTML = `${icon("send", "icon icon-sm")} Post`;
+        }
+        if (composerMedia && isMissingMedia(error)) {
+          mediaToast();
+          return;
+        }
+        throw error;
+      }
       resetTextBox(document.getElementById("composer-text"));
+      setComposerMedia(null);
       toast("Posted.");
       navigate("home");
     }
@@ -3895,7 +4799,8 @@ document.addEventListener("submit", async (event) => {
       const content = document.getElementById("edit-post-content").value.trim();
       const visibility = document.getElementById("edit-post-visibility").value;
       const isShared = form.dataset.shared === "1";
-      if (!content && !isShared) {
+      const hasMedia = form.dataset.hasMedia === "1";
+      if (!content && !isShared && !hasMedia) {
         toast("Your post can't be empty. Write something, or delete the post instead.", true);
         return;
       }
@@ -3941,77 +4846,37 @@ document.addEventListener("submit", async (event) => {
       event.preventDefault();
       const input = document.getElementById("chat-input");
       const content = input.value.trim();
-      if (!content) return;
+      const media = chatMedia;
+      if (!content && !media) return;
       const conversationId = form.dataset.conversation;
       const replyTo = replyingTo && replyingTo.conversation_id === conversationId
         ? replyingTo : null;
-      // Optimistic bubble with a Sending… status, replaced on reload.
-      const box = document.getElementById("chat-messages");
-      let pendingEl = null;
-      if (box) {
-        const empty = box.querySelector(".empty-state");
-        if (empty) empty.remove();
-        const temp = {
-          id: `pending-${Date.now()}`,
-          conversation_id: conversationId,
-          sender_id: currentUser.id,
-          content,
-          reply_to_id: replyTo ? replyTo.id : null,
-          created_at: new Date().toISOString(),
-          pending: true,
-        };
-        const wrap = document.createElement("div");
-        wrap.innerHTML = messagesHtml(
-          replyTo ? [replyTo, temp] : [temp], currentChatProfiles,
-          currentChatIsGroup, currentChatMembers, currentMessageReactions);
-        if (replyTo && wrap.children.length > 1) {
-          // Only the pending bubble is appended; the quoted original is
-          // already in the list above.
-          wrap.firstElementChild.remove();
-        }
-        pendingEl = wrap.firstElementChild;
-        if (pendingEl) {
-          pendingEl.classList.add("pending-message");
-          box.appendChild(pendingEl);
-          box.scrollTop = box.scrollHeight;
-        }
-      }
       resetTextBox(input);
       setReplyTo(null);
-      const sendBtn = document.getElementById("chat-send");
-      if (sendBtn) sendBtn.disabled = true;
-      form.classList.remove("has-text");
+      if (media) setChatMedia(null);
+      updateChatSendState();
       input.focus();
-      const payload = {
-        conversation_id: conversationId,
-        sender_id: currentUser.id,
+      const result = await sendChatMessage({
+        conversationId,
         content,
-      };
-      if (replyTo) payload.reply_to_id = replyTo.id;
-      const { error } = await db.from("messages").insert(payload);
-      if (error) {
-        if (pendingEl) pendingEl.remove();
+        file: media ? media.file : null,
+        mediaType: media ? media.type : null,
+        duration: media ? media.duration : null,
+        replyTo,
+      });
+      if (!result.ok && !media) {
+        // Plain text failed: put it back so nothing is lost.
         input.value = content;
         autoGrow(input);
         if (replyTo) setReplyTo(replyTo);
-        if (replyTo && isMissingChatUpgrade(error)) {
-          const sendBtn3 = document.getElementById("chat-send");
-          if (sendBtn3) sendBtn3.disabled = false;
-          form.classList.add("has-text");
+        updateChatSendState();
+        if (replyTo && isMissingChatUpgrade(result.error)) {
           chatUpgradeToast("Swipe to reply");
           return;
         }
-        const sendBtn2 = document.getElementById("chat-send");
-        if (sendBtn2) sendBtn2.disabled = false;
-        form.classList.add("has-text");
-        throw error;
+        throw result.error;
       }
-      if (pendingEl) pendingEl.remove();
-      chatRenderSignature = "";
-      await loadChatMessages(conversationId, currentChatIsGroup,
-        { force: true, scrollToLatest: true });
-      await db.rpc("mark_conversation_read", { conv_id: conversationId });
-      refreshBadges();
+      // Failed media stays visible in the chat with Retry / Remove.
     }
 
     else if (form.id === "report-form") {

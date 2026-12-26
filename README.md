@@ -246,6 +246,7 @@ or username + password. There is nothing to install.
 | Username login says "not set up yet" | The `username-login` Edge Function is not deployed yet — do Part A2. Email login works meanwhile. |
 | Username login fails but email login works | Check the function name is exactly `username-login` and JWT verification is **off** for it (Part A2), and that the account's email is confirmed. |
 | Login suddenly fails for everyone | The free Supabase project may have paused — restore it in the Supabase dashboard. |
+| Photo/video/voice says "not set up yet" | Run `supabase/migrations/20261227_media.sql` once in the Supabase SQL Editor (see "Photos, videos & voice messages" below). |
 
 ## What's in this folder
 
@@ -366,3 +367,36 @@ Reports land in the dashboard's **Reports** tab, where the admin can
 reported is not told who reported them, and members can only ever read
 their own reports. Until the migration above is run, the Report button
 politely says reporting is not set up yet.
+
+## Photos, videos & voice messages
+
+Members can attach **one photo or video per post** (Photo/Video button in
+the composer, caption optional) and send **photos, videos, audio files,
+and voice messages** in private and group chats (attach + microphone
+buttons in the chat composer; voice notes record up to 2 minutes).
+Photos open full-screen with a download option; videos play inline;
+voice messages have play/pause, a progress bar, and 1×/1.5×/2× speed.
+Reactions and swipe-to-reply work on media messages too, and the inbox
+shows "Photo" / "Video" / "Voice message" previews.
+
+**Limits (they protect the free 1 GB Supabase storage):** photos up to
+10 MB and automatically shrunk to at most 1920px before upload; videos
+up to 50 MB; audio files up to 10 MB; voice notes up to 2 minutes. If
+the adda shares a lot of video, storage will fill first — check usage in
+Supabase → **Storage** now and then.
+
+**Privacy:** files live in two **private** Supabase Storage buckets
+(`post-media`, `chat-media`) and are only ever shown through signed
+links that expire after an hour. Storage rules mirror the post/chat
+rules: friends-only post photos stay friends-only, and chat media is
+readable only by conversation members (including the rule that new
+group members do not see earlier history). Deleting a post also deletes
+its photo/video file.
+
+**One-time setup on an existing install:** run
+`supabase/migrations/20261227_media.sql` once in Supabase → **SQL
+Editor** → **Run** (safe to re-run). It creates the buckets, columns,
+and storage rules. Fresh installs get everything from
+`supabase/schema.sql` automatically. Until the migration is run, text
+posts and chats keep working and media buttons politely say media is
+not set up yet.
