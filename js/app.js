@@ -1885,9 +1885,12 @@ async function renderChat(params = {}) {
    No emails are ever shown. */
 
 let adminTab = "overview";        // overview | users | reports
-let adminReportFilter = "open";   // open | all
+let adminReportFilter = "open";   // open | resolved | dismissed | all
 let adminData = null;             // { overview, users, reports }
 let adminLoading = false;
+let adminUpdatedAt = null;        // Date of last successful load
+let adminUserQuery = "";          // users tab search text
+let adminUserSort = "newest";     // newest | posts | messages | friends
 
 function isCurrentUserAdmin() {
   return Boolean(currentProfile && currentProfile.is_admin === true);
@@ -1905,10 +1908,13 @@ function adminDate(iso) {
 }
 
 async function loadAdminData() {
+  // Reports are loaded once with "all" (newest 100) so the filter chips
+  // can show real counts and switching filters is instant. The RPC and
+  // its admin check are unchanged.
   const [overview, users, reports] = await Promise.all([
     db.rpc("admin_overview"),
     db.rpc("admin_list_users"),
-    db.rpc("admin_list_reports", { status_filter: adminReportFilter }),
+    db.rpc("admin_list_reports", { status_filter: "all" }),
   ]);
   if (overview.error) throw overview.error;
   if (users.error) throw users.error;
@@ -1918,7 +1924,53 @@ async function loadAdminData() {
     users: users.data || [],
     reports: reports.data || [],
   };
+  adminUpdatedAt = new Date();
   return adminData;
+}
+
+function adminHeadHtml() {
+  const updated = adminUpdatedAt
+    ? `Updated ${adminUpdatedAt.toLocaleTimeString(undefined, {
+        hour: "numeric", minute: "2-digit",
+      })}`
+    : "Loading the latest numbers…";
+  return `<div class="admin-head">
+    <span class="admin-head-icon" aria-hidden="true">${icon("shield")}</span>
+    <div class="admin-head-text">
+      <h1>Admin dashboard</h1>
+      <p>Accounts, posts, messages and reports — only admins can see this.</p>
+      <p class="admin-head-updated">${icon("clock", "icon icon-xs")} ${esc(updated)}</p>
+    </div>
+    <button type="button" class="btn btn-small admin-refresh-btn"
+      data-action="admin-refresh" ${adminLoading ? "disabled" : ""}>
+      ${icon("refresh", "icon icon-sm")} Refresh</button>
+  </div>`;
+}
+
+function adminTabsHtml() {
+  const o = adminData.overview;
+  const openReports = Number(o.reports_open || 0);
+  const tabs = [
+    ["overview", "Overview", "chart", ""],
+    ["users", "Users", "users",
+      `<span class="admin-tab-count">${adminNumber(o.total_users)}</span>`],
+    ["reports", "Reports", "flag",
+      openReports
+        ? `<span class="admin-tab-badge" aria-label="${adminNumber(openReports)} open">${adminNumber(openReports)}</span>`
+        : ""],
+  ].map(([key, label, iconName, badge]) => `
+    <button type="button" class="admin-tab ${adminTab === key ? "active" : ""}"
+      data-action="admin-tab" data-tab="${key}"
+      aria-pressed="${adminTab === key}">${icon(iconName, "icon icon-sm")}
+      <span>${label}</span>${badge}</button>`).join("");
+  return `<div class="admin-tabs" role="group" aria-label="Admin sections">${tabs}</div>`;
+}
+
+function adminSectionHeadHtml(iconName, title, sub = "") {
+  return `<div class="admin-section-head">
+    <h2>${icon(iconName, "icon icon-sm")} ${esc(title)}</h2>
+    ${sub ? `<p>${esc(sub)}</p>` : ""}
+  </div>`;
 }
 
 function adminStatCard(iconName, label, value, sub = "", tone = "") {
@@ -1936,29 +1988,36 @@ function adminSignupsChartHtml(days) {
   const rows = Array.isArray(days) ? days : [];
   if (!rows.length) return `<p class="post-meta">No signup data yet.</p>`;
   const max = Math.max(1, ...rows.map((d) => Number(d.count || 0)));
-  const bars = rows.map((d) => {
+  const bars = rows.map((d, index) => {
     const count = Number(d.count || 0);
     const height = Math.max(4, Math.round((count / max) * 100));
-    const label = new Date(`${d.date}T00:00:00`).toLocaleDateString(undefined, {
+    const date = new Date(`${d.date}T00:00:00`);
+    const label = date.toLocaleDateString(undefined, {
       day: "numeric", month: "short",
     });
-    return `<div class="admin-bar-col" title="${esc(label)}: ${count} new ${count === 1 ? "account" : "accounts"}">
+    const isToday = index === rows.length - 1;
+    return `<div class="admin-bar-col ${isToday ? "is-today" : ""}"
+        title="${esc(label)}${isToday ? " (today)" : ""}: ${count} new ${count === 1 ? "account" : "accounts"}">
       <span class="admin-bar-value">${count || ""}</span>
       <span class="admin-bar-track"><span class="admin-bar" style="height:${height}%"></span></span>
-      <span class="admin-bar-label">${esc(label)}</span>
+      <span class="admin-bar-label">${isToday ? "Today" : esc(String(date.getDate()))}</span>
     </div>`;
   }).join("");
-  return `<div class="admin-chart" role="img"
-      aria-label="Accounts created per day, last 14 days">${bars}</div>`;
+  return `<div class="admin-chart-wrap">
+    <div class="admin-chart-axis" aria-hidden="true"><span>${adminNumber(max)}</span><span>0</span></div>
+    <div class="admin-chart" role="img"
+      aria-label="Accounts created per day, last 14 days. Busiest day: ${adminNumber(max)}.">${bars}</div>
+  </div>`;
 }
 
-function adminPersonLine(person, subHtml) {
+function adminPersonLine(person, subHtml, rank = 0) {
   const profile = {
     display_name: person.display_name || person.author_display_name || "Former member",
     avatar_color: person.avatar_color || person.author_avatar_color,
   };
   const username = person.username || person.author_username || "";
   return `<div class="admin-row">
+    ${rank ? `<span class="admin-rank admin-rank-${Math.min(rank, 4)}" aria-label="Rank ${rank}">${rank}</span>` : ""}
     ${avatarHtml(profile)}
     <div class="admin-row-info">
       <button type="button" class="post-author truncate"
@@ -1973,6 +2032,8 @@ function adminPersonLine(person, subHtml) {
 function adminOverviewHtml(o) {
   const conversations = Number(o.conversations_private || 0) +
     Number(o.conversations_group || 0);
+  const signups14 = (o.signups_by_day || [])
+    .reduce((sum, d) => sum + Number(d.count || 0), 0);
   const recentAccounts = (o.recent_accounts || []).map((person) =>
     adminPersonLine(person, `joined ${esc(adminDate(person.created_at))}`)).join("");
   const recentPosts = (o.recent_posts || []).map((post) => `
@@ -1984,24 +2045,39 @@ function adminOverviewHtml(o) {
       <div class="admin-row-info">
         <a class="post-author truncate" href="#/post/${esc(post.id)}"
           title="Open post">${esc(post.snippet || "(shared post)")}</a>
-        <div class="sub truncate">@${esc(post.author_username || "unknown")} ·
+        <div class="sub truncate">${esc(post.author_display_name || "")}
+          @${esc(post.author_username || "unknown")} ·
           ${esc(timeAgo(post.created_at))} ·
           ${post.visibility === "friends" ? "Friends only" : "Everyone"}</div>
       </div>
     </div>`).join("");
-  const topPosters = (o.top_posters || []).map((person) =>
+  const topPosters = (o.top_posters || []).map((person, index) =>
     adminPersonLine(person,
-      `${adminNumber(person.post_count)} ${Number(person.post_count) === 1 ? "post" : "posts"}`)).join("");
+      `${adminNumber(person.post_count)} ${Number(person.post_count) === 1 ? "post" : "posts"}`,
+      index + 1)).join("");
+  const activity = [
+    ["comment", "Comments", o.total_comments],
+    ["heart", "Reactions", o.total_reactions],
+    ["users", "Friendships", o.friendships_accepted],
+    ["userPlus", "Pending requests", o.friendships_pending],
+  ].map(([iconName, label, value]) => `
+    <div class="admin-activity-tile">
+      <span class="admin-activity-icon" aria-hidden="true">${icon(iconName, "icon icon-sm")}</span>
+      <strong>${adminNumber(value)}</strong>
+      <span>${esc(label)}</span>
+    </div>`).join("");
 
   return `
+    ${adminSectionHeadHtml("chart", "At a glance", "The whole adda, in numbers.")}
     <div class="admin-stats">
       ${adminStatCard("users", "Total users", o.total_users,
-        `${adminNumber(o.users_last_7_days)} new in 7 days`)}
-      ${adminStatCard("userPlus", "Accounts today", o.users_today, "", "tone-amber")}
+        `+${adminNumber(o.users_last_7_days)} new in 7 days`)}
+      ${adminStatCard("userPlus", "Accounts today", o.users_today,
+        `${adminNumber(signups14)} in the last 14 days`, "tone-amber")}
       ${adminStatCard("home", "Posts", o.total_posts,
-        `${adminNumber(o.posts_today)} today`)}
+        `+${adminNumber(o.posts_today)} today`)}
       ${adminStatCard("message", "Messages", o.total_messages,
-        `${adminNumber(o.messages_today)} today`, "tone-amber")}
+        `+${adminNumber(o.messages_today)} today`, "tone-amber")}
       ${adminStatCard("flag", "Open reports", o.reports_open,
         `${adminNumber(o.reports_total)} total`,
         Number(o.reports_open) ? "tone-alert" : "")}
@@ -2010,38 +2086,59 @@ function adminOverviewHtml(o) {
     </div>
 
     <section class="card admin-panel">
-      <h2>${icon("chart", "icon icon-sm")} Accounts created — last 14 days</h2>
+      ${adminSectionHeadHtml("userPlus", "Growth",
+        `Accounts created per day — ${adminNumber(signups14)} in the last 14 days.`)}
       ${adminSignupsChartHtml(o.signups_by_day)}
-      <div class="admin-mini-stats">
-        <span><strong>${adminNumber(o.total_comments)}</strong> comments</span>
-        <span><strong>${adminNumber(o.total_reactions)}</strong> reactions</span>
-        <span><strong>${adminNumber(o.friendships_accepted)}</strong> friendships</span>
-        <span><strong>${adminNumber(o.friendships_pending)}</strong> pending requests</span>
-      </div>
+    </section>
+
+    <section class="card admin-panel">
+      ${adminSectionHeadHtml("heart", "Activity", "How much adda is happening.")}
+      <div class="admin-activity">${activity}</div>
     </section>
 
     <div class="admin-columns">
       <section class="card admin-panel">
-        <h2>Recent accounts</h2>
+        ${adminSectionHeadHtml("users", "Recent accounts", "Newest members first.")}
         ${recentAccounts || `<p class="post-meta">No accounts yet.</p>`}
       </section>
       <section class="card admin-panel">
-        <h2>Recent posts</h2>
+        ${adminSectionHeadHtml("home", "Recent posts", "Latest from the feed.")}
         ${recentPosts || `<p class="post-meta">No posts yet.</p>`}
       </section>
     </div>
 
     <section class="card admin-panel">
-      <h2>Top posters</h2>
+      ${adminSectionHeadHtml("chart", "Top posters", "Most posts so far.")}
       ${topPosters || `<p class="post-meta">No posts yet.</p>`}
     </section>`;
 }
 
-function adminUsersHtml(users) {
-  if (!users.length) {
-    return emptyHtml("users", "Nobody has joined yet.", "No users");
+function adminFilteredUsers(users) {
+  const query = adminUserQuery.trim().toLowerCase().replace(/^@/, "");
+  const filtered = query
+    ? users.filter((user) =>
+        String(user.display_name || "").toLowerCase().includes(query) ||
+        String(user.username || "").toLowerCase().includes(query))
+    : [...users];
+  const byCount = (key) => (a, b) => Number(b[key] || 0) - Number(a[key] || 0);
+  if (adminUserSort === "posts") filtered.sort(byCount("post_count"));
+  else if (adminUserSort === "messages") filtered.sort(byCount("message_count"));
+  else if (adminUserSort === "friends") filtered.sort(byCount("friend_count"));
+  else filtered.sort((a, b) =>
+    new Date(b.created_at || 0) - new Date(a.created_at || 0));
+  return filtered;
+}
+
+function adminUserRowsHtml(users) {
+  const rows = adminFilteredUsers(users);
+  if (!rows.length) {
+    return `<div class="empty-state admin-empty">
+      <span class="empty-icon" aria-hidden="true">${icon("search", "icon icon-lg")}</span>
+      <h2>No matches</h2>
+      <p>Nobody matches “${esc(adminUserQuery.trim())}”. Try another name or username.</p>
+    </div>`;
   }
-  const rows = users.map((user) => `
+  return rows.map((user) => `
     <div class="admin-user-row">
       <div class="admin-user-who">
         ${avatarHtml(user)}
@@ -2054,29 +2151,78 @@ function adminUsersHtml(users) {
         ${user.is_admin ? `<span class="admin-badge">${icon("shield", "icon icon-xs")} Admin</span>` : ""}
       </div>
       <div class="admin-user-meta">
-        <span>Joined ${esc(adminDate(user.created_at))}</span>
-        <span><strong>${adminNumber(user.post_count)}</strong> posts</span>
-        <span><strong>${adminNumber(user.message_count)}</strong> messages</span>
-        <span><strong>${adminNumber(user.friend_count)}</strong> friends</span>
+        <span class="admin-meta-chip">${icon("clock", "icon icon-xs")} Joined ${esc(adminDate(user.created_at))}</span>
+        <span class="admin-meta-chip">${icon("home", "icon icon-xs")} <strong>${adminNumber(user.post_count)}</strong> posts</span>
+        <span class="admin-meta-chip">${icon("message", "icon icon-xs")} <strong>${adminNumber(user.message_count)}</strong> messages</span>
+        <span class="admin-meta-chip">${icon("users", "icon icon-xs")} <strong>${adminNumber(user.friend_count)}</strong> friends</span>
       </div>
     </div>`).join("");
+}
+
+function adminUsersHtml(users) {
+  const total = Number(adminData.overview.total_users || users.length);
+  const shown = adminFilteredUsers(users).length;
+  const truncated = users.length >= 200 && total > users.length;
+  const sortOptions = [
+    ["newest", "Newest first"],
+    ["posts", "Most posts"],
+    ["messages", "Most messages"],
+    ["friends", "Most friends"],
+  ].map(([key, label]) =>
+    `<option value="${key}" ${adminUserSort === key ? "selected" : ""}>${label}</option>`).join("");
   return `<section class="card admin-panel">
-    <h2>Users (${adminNumber(users.length)})</h2>
-    <p class="post-meta admin-panel-sub">Newest first. Emails are never shown here.</p>
-    ${rows}
+    ${adminSectionHeadHtml("users", `Users (${adminNumber(total)})`,
+      "Emails are never shown here.")}
+    <div class="admin-toolbar">
+      <label class="admin-search">
+        <span class="visually-hidden">Search users by name or username</span>
+        ${icon("search", "icon icon-sm")}
+        <input type="search" id="admin-user-search" autocomplete="off"
+          placeholder="Search name or @username"
+          value="${esc(adminUserQuery)}">
+      </label>
+      <label class="admin-sort">
+        <span class="visually-hidden">Sort users</span>
+        <select id="admin-user-sort">${sortOptions}</select>
+      </label>
+    </div>
+    <p class="post-meta admin-panel-sub" id="admin-users-summary">
+      Showing ${adminNumber(shown)} of ${adminNumber(users.length)} loaded users${truncated
+        ? ` — list capped at the newest 200 of ${adminNumber(total)} accounts`
+        : ""}.</p>
+    <div id="admin-users-list">${users.length
+      ? adminUserRowsHtml(users)
+      : `<div class="empty-state admin-empty">
+          <span class="empty-icon" aria-hidden="true">${icon("users", "icon icon-lg")}</span>
+          <h2>No users</h2><p>Nobody has joined yet.</p>
+        </div>`}</div>
   </section>`;
 }
 
 function adminReportsHtml(reports) {
-  const filterTabs = [["open", "Open"], ["all", "All"]].map(([key, label]) => `
-    <button type="button" class="reaction-tab ${adminReportFilter === key ? "active" : ""}"
+  const counts = { open: 0, resolved: 0, dismissed: 0, all: reports.length };
+  reports.forEach((report) => {
+    if (counts[report.status] !== undefined) counts[report.status] += 1;
+  });
+  const filterTabs = [
+    ["open", "Open"], ["resolved", "Resolved"],
+    ["dismissed", "Dismissed"], ["all", "All"],
+  ].map(([key, label]) => `
+    <button type="button" class="admin-filter-chip ${adminReportFilter === key ? "active" : ""}"
       data-action="admin-report-filter" data-filter="${key}"
-      aria-pressed="${adminReportFilter === key}">${label}</button>`).join("");
+      aria-pressed="${adminReportFilter === key}">${label}
+      <span class="admin-filter-count">${adminNumber(counts[key])}</span></button>`).join("");
 
-  const rows = reports.map((report) => {
-    const target = report.reported_post_id
-      ? `post by @${esc(report.post_author_username || report.reported_username || "unknown")}`
-      : `user @${esc(report.reported_username || "unknown")}`;
+  const visible = adminReportFilter === "all"
+    ? reports
+    : reports.filter((report) => report.status === adminReportFilter);
+
+  const rows = visible.map((report) => {
+    const reasonKey = String(report.reason || "Other").toLowerCase()
+      .replace(/[^a-z]+/g, "-");
+    const targetLabel = report.reported_post_id
+      ? `a post by @${report.post_author_username || report.reported_username || "unknown"}`
+      : `@${report.reported_username || "unknown"}`;
     const actions = report.status === "open"
       ? `<button type="button" class="btn btn-small btn-primary"
            data-action="admin-report-status" data-id="${esc(report.id)}"
@@ -2086,17 +2232,24 @@ function adminReportsHtml(reports) {
            data-status="dismissed">Dismiss</button>`
       : `<button type="button" class="btn btn-small btn-ghost"
            data-action="admin-report-status" data-id="${esc(report.id)}"
-           data-status="open">Reopen</button>`;
-    return `<article class="admin-report">
+           data-status="open">${icon("refresh", "icon icon-sm")} Reopen</button>`;
+    return `<article class="admin-report admin-report-${esc(report.status)}">
       <div class="admin-report-head">
+        <span class="admin-reason-chip admin-reason-${esc(reasonKey)}">${icon("flag", "icon icon-xs")} ${esc(report.reason || "Other")}</span>
         <span class="admin-status admin-status-${esc(report.status)}">${esc(report.status)}</span>
-        <span class="post-meta">${esc(timeAgo(report.created_at))} · ${esc(adminDate(report.created_at))}</span>
+        <span class="post-meta admin-report-time">${esc(timeAgo(report.created_at))} · ${esc(adminDate(report.created_at))}</span>
       </div>
-      <p class="admin-report-reason">${esc(report.reason)}</p>
-      <p class="post-meta">Reported by
-        <button type="button" class="admin-inline-link" data-action="open-profile"
-          data-username="${esc(report.reporter_username || "")}">@${esc(report.reporter_username || "unknown")}</button>
-        · about ${target}</p>
+      <div class="admin-report-who">
+        ${avatarHtml({
+          display_name: report.reporter_display_name,
+          avatar_color: report.reporter_avatar_color,
+        }, "sm")}
+        <span class="admin-report-who-text">
+          <button type="button" class="admin-inline-link" data-action="open-profile"
+            data-username="${esc(report.reporter_username || "")}">@${esc(report.reporter_username || "unknown")}</button>
+          reported ${esc(targetLabel)}
+        </span>
+      </div>
       ${report.post_snippet
         ? `<blockquote class="admin-report-snippet">${esc(report.post_snippet)}</blockquote>`
         : ""}
@@ -2113,43 +2266,67 @@ function adminReportsHtml(reports) {
     </article>`;
   }).join("");
 
+  const emptyText = {
+    open: ["No open reports", "All clear — nothing waiting for you."],
+    resolved: ["No resolved reports", "Reports you resolve will show up here."],
+    dismissed: ["No dismissed reports", "Reports you dismiss will show up here."],
+    all: ["No reports yet", "When members report a post or person, it will show up here."],
+  }[adminReportFilter] || ["No reports", ""];
+
   return `<section class="card admin-panel">
-    <h2>Reports</h2>
-    <div class="reaction-tabs admin-filter-tabs" role="group"
+    ${adminSectionHeadHtml("flag", "Reports",
+      "Members report posts or people; only you can see this queue.")}
+    <div class="admin-filter-chips" role="group"
       aria-label="Filter reports">${filterTabs}</div>
-    ${rows || `<div class="empty-state">
+    ${reports.length >= 100
+      ? `<p class="post-meta admin-panel-sub">Showing the newest 100 reports.</p>`
+      : ""}
+    ${rows || `<div class="empty-state admin-empty">
         <span class="empty-icon" aria-hidden="true">${icon("check", "icon icon-lg")}</span>
-        <h2>${adminReportFilter === "open" ? "No open reports" : "No reports yet"}</h2>
-        <p>${adminReportFilter === "open"
-          ? "All clear — nothing waiting for you."
-          : "When members report a post or person, it will show up here."}</p>
+        <h2>${esc(emptyText[0])}</h2>
+        <p>${esc(emptyText[1])}</p>
       </div>`}
   </section>`;
 }
 
 function adminPageHtml() {
-  const o = adminData.overview;
-  const tabs = [
-    ["overview", "Overview", "chart"],
-    ["users", `Users (${adminNumber(o.total_users)})`, "users"],
-    ["reports", `Reports${Number(o.reports_open) ? ` (${adminNumber(o.reports_open)} open)` : ""}`, "flag"],
-  ].map(([key, label, iconName]) => `
-    <button type="button" class="admin-tab ${adminTab === key ? "active" : ""}"
-      data-action="admin-tab" data-tab="${key}"
-      aria-pressed="${adminTab === key}">${icon(iconName, "icon icon-sm")} ${esc(label)}</button>`).join("");
-
   const body = adminTab === "users"
     ? adminUsersHtml(adminData.users)
     : adminTab === "reports"
       ? adminReportsHtml(adminData.reports)
-      : adminOverviewHtml(o);
+      : adminOverviewHtml(adminData.overview);
+  return `<div class="admin-page">
+    ${adminHeadHtml()}
+    ${adminTabsHtml()}
+    ${body}
+  </div>`;
+}
 
-  return `${pageHeadHtml("Admin dashboard",
-      "Accounts, posts, messages and reports — only admins can see this.",
-      `<button type="button" class="btn btn-small" data-action="admin-refresh">
-         ${icon("refresh", "icon icon-sm")} Refresh</button>`)}
-    <div class="admin-tabs" role="group" aria-label="Admin sections">${tabs}</div>
-    ${body}`;
+function adminSkeletonHtml() {
+  return `<div class="admin-page" role="status" aria-label="Loading admin dashboard">
+    ${adminHeadHtml()}
+    <div class="admin-skeleton-tabs" aria-hidden="true">
+      <span></span><span></span><span></span>
+    </div>
+    <div class="admin-stats" aria-hidden="true">
+      ${"<span class=\"admin-skeleton-card\"></span>".repeat(6)}
+    </div>
+    <span class="admin-skeleton-panel" aria-hidden="true"></span>
+  </div>`;
+}
+
+function adminErrorHtml(error) {
+  return `<div class="admin-page">
+    ${adminHeadHtml()}
+    <div class="card empty-state">
+      <span class="empty-icon" aria-hidden="true">${icon("alert", "icon icon-lg")}</span>
+      <h2>Could not load the dashboard</h2>
+      <p>${esc(friendlyError(error))}</p>
+      <p style="margin-top:18px">
+        <button type="button" class="btn btn-primary" data-action="admin-refresh">
+          ${icon("refresh", "icon icon-sm")} Try again</button></p>
+    </div>
+  </div>`;
 }
 
 async function renderAdmin() {
@@ -2166,10 +2343,13 @@ async function renderAdmin() {
       </div>`;
     return;
   }
-  viewEl.innerHTML = `${pageHeadHtml("Admin dashboard",
-    "Accounts, posts, messages and reports — only admins can see this.")}
-    ${loadingHtml("Loading admin dashboard…")}`;
-  await loadAdminData();
+  viewEl.innerHTML = adminSkeletonHtml();
+  try {
+    await loadAdminData();
+  } catch (error) {
+    if (currentView === "admin") viewEl.innerHTML = adminErrorHtml(error);
+    return;
+  }
   if (currentView !== "admin") return;
   viewEl.innerHTML = adminPageHtml();
 }
@@ -3107,10 +3287,19 @@ document.addEventListener("click", async (event) => {
       case "admin-refresh":
         if (adminLoading) break;
         adminLoading = true;
+        if (currentView === "admin" && !adminData) {
+          viewEl.innerHTML = adminSkeletonHtml();
+        }
         try {
           await loadAdminData();
           if (currentView === "admin") viewEl.innerHTML = adminPageHtml();
           toast("Admin dashboard refreshed.");
+        } catch (error) {
+          if (currentView === "admin" && !adminData) {
+            viewEl.innerHTML = adminErrorHtml(error);
+          } else {
+            toast(friendlyError(error), true);
+          }
         } finally {
           adminLoading = false;
         }
@@ -3118,8 +3307,9 @@ document.addEventListener("click", async (event) => {
 
       case "admin-report-filter":
         adminReportFilter = btn.dataset.filter || "open";
-        await loadAdminData();
-        if (currentView === "admin") viewEl.innerHTML = adminPageHtml();
+        if (adminData && currentView === "admin") {
+          viewEl.innerHTML = adminPageHtml();
+        }
         break;
 
       case "admin-report-status": {
@@ -3452,6 +3642,19 @@ document.addEventListener("input", (event) => {
     const form = document.getElementById("chat-form");
     if (form) form.classList.toggle("has-text", hasText);
   }
+  if (el.id === "admin-user-search") {
+    adminUserQuery = el.value;
+    const list = document.getElementById("admin-users-list");
+    if (list && adminData) {
+      list.innerHTML = adminUserRowsHtml(adminData.users);
+      const summary = document.getElementById("admin-users-summary");
+      if (summary) {
+        summary.textContent =
+          `Showing ${adminNumber(adminFilteredUsers(adminData.users).length)} of ` +
+          `${adminNumber(adminData.users.length)} loaded users.`;
+      }
+    }
+  }
   if (el.id === "inbox-search") {
     const query = el.value;
     const panel = el.closest(".inbox-panel");
@@ -3466,6 +3669,15 @@ document.addEventListener("input", (event) => {
     inboxSearchTimer = setTimeout(() => {
       searchInboxPeople(query, seq).catch(() => {});
     }, 250);
+  }
+});
+
+document.addEventListener("change", (event) => {
+  const el = event.target;
+  if (el && el.id === "admin-user-sort") {
+    adminUserSort = el.value || "newest";
+    const list = document.getElementById("admin-users-list");
+    if (list && adminData) list.innerHTML = adminUserRowsHtml(adminData.users);
   }
 });
 

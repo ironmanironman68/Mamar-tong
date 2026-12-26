@@ -322,8 +322,8 @@ supabase/functions/username-login/index.ts
   `supabase/schema.sql` automatically. Until it is run, ordinary chat
   still works and the new features politely say they are not set up yet.
 
-- **Dark mode:** open the menu (hamburger drawer, avatar menu, or the
-  desktop sidebar) and flip the **Dark mode** switch. The choice is
+- **Dark mode:** open the menu (hamburger drawer) and flip the
+  **Dark mode** switch. The choice is
   remembered on that device; on a first visit the site follows the
   device's light/dark setting. Chat themes still apply inside chats.
 
@@ -332,7 +332,8 @@ supabase/functions/username-login/index.ts
 The owner can see how Mamar Tong is doing from inside the site: total
 users, accounts created today / in the last 14 days (with a small chart),
 post and message counts, conversations, recent accounts and posts, top
-posters, a users list, and a reports queue. It lives at `#/admin` and
+posters, a searchable/sortable users list, and a reports queue with
+Open / Resolved / Dismissed / All filters. It lives at `#/admin` and
 appears in the menu only for admin accounts.
 
 **Security:** this is enforced in the database, not just hidden in the
