@@ -155,6 +155,7 @@ const ICON_PATHS = {
   reply: '<path d="m9 17-5-5 5-5"/><path d="M4 12h9a7 7 0 0 1 7 7v1"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5h0a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   userMinus: '<circle cx="10" cy="8" r="3.5"/><path d="M3.5 20c.8-3.2 3.4-5 6.5-5 1.5 0 2.9.4 4 1.2"/><path d="M16 18h6"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
 };
 
 function icon(name, className = "icon") {
@@ -169,6 +170,31 @@ const REACTION_ICONS = { like: "thumb", love: "heart", haha: "smile" };
 const viewEl = document.getElementById("view");
 const authEl = document.getElementById("auth-view");
 const appEl = document.getElementById("app-view");
+
+/* ---------------- Dark mode ----------------
+   The inline script in index.html sets data-theme before first paint
+   (saved choice wins; first visit follows the device setting).
+   Toggling here persists the choice and syncs every switch. */
+const THEME_STORAGE_KEY = "mamar-tong-theme";
+function currentTheme() {
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+}
+function applyTheme(theme, persist = true) {
+  const next = theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = next;
+  document.querySelectorAll(".js-dark-toggle").forEach((el) => {
+    el.setAttribute("aria-checked", String(next === "dark"));
+  });
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", next === "dark" ? "#0f1411" : "#0a5c3c");
+  if (persist) {
+    try { localStorage.setItem(THEME_STORAGE_KEY, next); } catch (e) { /* private mode */ }
+  }
+}
+function toggleTheme() {
+  applyTheme(currentTheme() === "dark" ? "light" : "dark");
+}
+applyTheme(currentTheme(), false);
 
 /* ---------------- Small helpers ---------------- */
 
@@ -1384,11 +1410,7 @@ function messagesHtml(messages, profiles, isGroup, memberRows = currentChatMembe
       ${mine ? "" : `<span class="message-avatar-slot">${groupEnd ? avatarHtml(sender, "sm") : ""}</span>`}
       <div class="message-main">
         ${!mine && isGroup && groupStart ? `<div class="message-sender truncate" title="${esc(senderName)}">${esc(senderName)}</div>` : ""}
-        <div class="message-bubble-wrap">
-          <div class="message-bubble">
-            ${quotedMessageHtml(message, messagesById, profiles, memberRows)}
-            <span class="message-text">${esc(message.content)}</span>
-          </div>
+        <div class="message-bubble-wrap"><div class="message-bubble">${quotedMessageHtml(message, messagesById, profiles, memberRows)}<span class="message-text">${esc(String(message.content || "").trim())}</span></div>
           ${message.pending ? "" : `<span class="message-actions">
             <button type="button" class="message-action-btn" data-action="message-react-picker"
               data-id="${esc(message.id)}" aria-label="React to message" title="React">${icon("smile", "icon icon-sm")}</button>
@@ -2833,6 +2855,10 @@ async function openEditPostModal(postId) {
 /* ---------------- Click actions ---------------- */
 
 document.addEventListener("click", async (event) => {
+  if (event.target.closest(".js-dark-toggle")) {
+    toggleTheme();
+    return;
+  }
   const menuButton = event.target.closest("#menu-button");
   if (menuButton) {
     const drawer = document.getElementById("menu-drawer");

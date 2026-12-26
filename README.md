@@ -322,6 +322,11 @@ supabase/functions/username-login/index.ts
   `supabase/schema.sql` automatically. Until it is run, ordinary chat
   still works and the new features politely say they are not set up yet.
 
+- **Dark mode:** open the menu (hamburger drawer, avatar menu, or the
+  desktop sidebar) and flip the **Dark mode** switch. The choice is
+  remembered on that device; on a first visit the site follows the
+  device's light/dark setting. Chat themes still apply inside chats.
+
 ## Admin dashboard & reports
 
 The owner can see how Mamar Tong is doing from inside the site: total
