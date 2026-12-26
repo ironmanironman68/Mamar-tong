@@ -1090,8 +1090,8 @@ function conversationRowsHtml(conversations, activeId = "", query = "") {
 }
 
 function inboxActionsHtml() {
-  return `<button type="button" class="btn btn-small btn-primary" data-action="new-private-chat">${icon("message", "icon icon-sm")} New private chat</button>
-    <button type="button" class="btn btn-small" data-action="new-group-chat">${icon("users", "icon icon-sm")} Create group chat</button>`;
+  return `<button type="button" class="btn btn-small btn-primary" data-action="new-private-chat" aria-label="New private chat">${icon("message", "icon icon-sm")}<span>New chat</span></button>
+    <button type="button" class="btn btn-small" data-action="new-group-chat" aria-label="Create group chat">${icon("users", "icon icon-sm")}<span>Group chat</span></button>`;
 }
 
 /* Instagram-style inbox panel: search on top, then the Messages list.
