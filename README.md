@@ -287,3 +287,16 @@ supabase/functions/username-login/index.ts
 - **Text boxes** (post, comment, chat, edit post, bio) start compact and
   grow as you type, up to a limit, then scroll inside the box. In chat and
   comments, **Enter** sends and **Shift+Enter** makes a new line.
+- **Chat design:** the Inbox opens with a search box (find a conversation
+  by name, @username or message text, or find a person and start a chat),
+  then the **Messages** list with unread chats in bold with a green badge.
+  Inside a chat, your bubbles are deep green on the right, theirs are white
+  on the left, consecutive messages group together, days are separated with
+  Today/Yesterday labels, and Sent/Delivered/Seen sits under your latest
+  message. The message box is a rounded pill with a round send button that
+  lights up when you type. On desktop the list and chat sit side by side;
+  on phones it is one screen at a time with a back button.
+- **Who reacted:** tap the reaction summary on any post (the counts above
+  Like/Love/Haha) to see everyone who reacted, with All / Like / Love /
+  Haha tabs. Tap a person to open their profile. The Like/Love/Haha
+  buttons themselves still add, switch or remove your reaction.

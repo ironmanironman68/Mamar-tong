@@ -49,6 +49,12 @@ let currentChatMembers = [];  // membership rows (read/delivered markers)
 let currentChatProfiles = new Map();
 let chatRenderSignature = "";
 let deliveredRpcAvailable = true;
+let currentConversations = []; // last loaded inbox list (for live search)
+let inboxSearchTimer = null;
+let inboxSearchSeq = 0;
+let currentReactionRows = [];  // reactors modal cache
+let currentReactionProfiles = new Map();
+let currentReactionPostId = "";
 const deliveredMarkedAt = new Map();
 let passwordRecovery = false;
 const profileCache = new Map();
@@ -171,6 +177,42 @@ function timeAgo(iso) {
   return new Date(iso).toLocaleDateString(undefined, {
     day: "numeric", month: "short", year: "numeric",
   });
+}
+
+function messageClock(iso) {
+  return new Date(iso).toLocaleTimeString(undefined, {
+    hour: "numeric", minute: "2-digit",
+  });
+}
+
+function sameLocalDay(a, b) {
+  const x = new Date(a); const y = new Date(b);
+  return x.getFullYear() === y.getFullYear() &&
+    x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
+}
+
+function dateSeparatorLabel(iso) {
+  const date = new Date(iso);
+  const today = new Date();
+  const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
+  if (sameLocalDay(date, today)) return "Today";
+  if (sameLocalDay(date, yesterday)) return "Yesterday";
+  return date.toLocaleDateString(undefined, {
+    weekday: "short", day: "numeric", month: "short",
+    year: date.getFullYear() === today.getFullYear() ? undefined : "numeric",
+  });
+}
+
+function conversationTime(iso) {
+  const date = new Date(iso);
+  const today = new Date();
+  const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
+  if (sameLocalDay(date, today)) return messageClock(iso);
+  if (sameLocalDay(date, yesterday)) return "Yesterday";
+  if (today - date < 7 * 24 * 60 * 60 * 1000) {
+    return date.toLocaleDateString(undefined, { weekday: "short" });
+  }
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
 function toast(message, isError = false) {
@@ -405,10 +447,11 @@ function postHtml(item) {
   const visibilityLabel = post.visibility === "friends"
     ? `${icon("users", "icon icon-xs")} Friends only`
     : `${icon("globe", "icon icon-xs")} Everyone`;
+  const reactionTotal = REACTIONS.reduce((sum, [key]) => sum + (counts[key] || 0), 0);
   const reactionSummary = REACTIONS
     .filter(([key]) => counts[key])
-    .map(([key, emoji]) => `${emoji} ${counts[key]}`)
-    .join("  ");
+    .map(([key, , label]) => `<span class="reaction-chip reaction-${key}" title="${label}">${icon(REACTION_ICONS[key], "icon icon-xs")}<span>${counts[key]}</span></span>`)
+    .join("");
 
   let sharedHtml = "";
   if (post.shared_post_id) {
@@ -449,7 +492,9 @@ function postHtml(item) {
     </div>
     ${post.content ? `<p class="post-content">${esc(post.content)}</p>` : ""}
     ${sharedHtml}
-    ${reactionSummary ? `<div class="reaction-counts">${esc(reactionSummary)}</div>` : ""}
+    ${reactionTotal ? `<button type="button" class="reaction-counts" data-action="view-reactions"
+        data-id="${esc(post.id)}" aria-label="See who reacted (${reactionTotal})"
+        title="See who reacted">${reactionSummary}<span class="reaction-total">${reactionTotal} ${reactionTotal === 1 ? "reaction" : "reactions"}</span></button>` : ""}
     <div class="post-actions">
       ${reactionButtons}
       <button type="button" class="btn btn-small btn-action" data-action="toggle-comments" data-id="${esc(post.id)}">
@@ -460,6 +505,63 @@ function postHtml(item) {
     </div>
     <div class="comments" id="comments-${esc(post.id)}" hidden></div>
   </article>`;
+}
+
+/* Who reacted: clicking a post's reaction summary opens this list.
+   Reactions are readable wherever the post is (reactions_select RLS),
+   so this is a frontend-only query — no schema change. */
+function reactionModalHtml(tab = "all") {
+  const counts = { all: currentReactionRows.length };
+  REACTIONS.forEach(([key]) => {
+    counts[key] = currentReactionRows.filter((r) => r.reaction === key).length;
+  });
+  const tabs = [["all", "All"], ...REACTIONS.map(([key, , label]) => [key, label])]
+    .map(([key, label]) => `<button type="button" class="reaction-tab ${tab === key ? "active" : ""}"
+        data-action="reaction-tab" data-tab="${key}" aria-pressed="${tab === key}">
+        ${key === "all" ? "" : icon(REACTION_ICONS[key], "icon icon-xs")}
+        ${label} <span class="reaction-tab-count">${counts[key] || 0}</span></button>`).join("");
+  const rows = currentReactionRows.filter((r) => tab === "all" || r.reaction === tab);
+  const labelFor = (key) => (REACTIONS.find(([k]) => k === key) || [])[2] || key;
+  const list = rows.length ? rows.map((row) => {
+    const profile = currentReactionProfiles.get(row.user_id);
+    const name = profile ? profile.display_name : "Former member";
+    return `<button type="button" class="reactor-row" data-action="open-profile"
+        data-id="${esc(row.user_id)}" data-username="${esc(profile ? profile.username : "")}"
+        aria-label="View ${esc(name)}'s profile">
+      ${avatarHtml(profile)}
+      <span class="reactor-info">
+        <span class="reactor-name truncate" title="${esc(name)}">${esc(name)}${row.user_id === currentUser.id ? " (you)" : ""}</span>
+        <span class="reactor-sub truncate">@${esc(profile ? profile.username : "unknown")} · ${esc(timeAgo(row.created_at))}</span>
+      </span>
+      <span class="reactor-badge reaction-${esc(row.reaction)}" title="${esc(labelFor(row.reaction))}">
+        ${icon(REACTION_ICONS[row.reaction] || "heart", "icon icon-sm")}
+        <span>${esc(labelFor(row.reaction))}</span>
+      </span>
+    </button>`;
+  }).join("") : `<div class="empty-state reactor-empty">
+      <span class="empty-icon" aria-hidden="true">${icon("heart", "icon icon-lg")}</span>
+      <h2>No reactions yet</h2>
+      <p>${tab === "all" ? "Be the first to react to this post." : "Nobody has reacted this way yet."}</p>
+    </div>`;
+  return `<h2>Reactions</h2>
+    <div class="reaction-tabs" role="group" aria-label="Filter reactions">${tabs}</div>
+    <div class="reactor-list">${list}</div>
+    <div class="modal-actions">
+      <button type="button" class="btn" data-close-modal-button>Close</button>
+    </div>`;
+}
+
+async function openReactionsModal(postId) {
+  currentReactionPostId = postId;
+  openModal(`<h2>Reactions</h2>${loadingHtml("Loading reactions…")}`);
+  const { data, error } = await db
+    .from("reactions").select("*").eq("post_id", postId)
+    .order("created_at", { ascending: false }).limit(500);
+  if (error) throw error;
+  currentReactionRows = data || [];
+  currentReactionProfiles = await fetchProfiles(currentReactionRows.map((r) => r.user_id));
+  if (currentReactionPostId !== postId) return;
+  openModal(reactionModalHtml("all"));
 }
 
 async function postsListHtml(posts, emptyText, emptyTitle = "") {
@@ -930,30 +1032,45 @@ function messageStatusHtml(message, memberRows, profiles, isGroup) {
     aria-label="Message status: ${esc(status.label)}">${tick}<span>${esc(status.label)}</span></span>`;
 }
 
-function conversationRowsHtml(conversations, activeId = "") {
+function conversationRowsHtml(conversations, activeId = "", query = "") {
   if (!conversations.length) {
-    return `<div class="empty-state">
-      <span class="empty-icon" aria-hidden="true">${icon("inbox", "icon icon-lg")}</span>
-      <h2>No chats yet</h2>
-      <p>Start a private chat with a friend, or create a group for the whole adda.</p>
-    </div>`;
+    return query
+      ? `<div class="empty-state inbox-empty">
+          <span class="empty-icon" aria-hidden="true">${icon("search", "icon icon-lg")}</span>
+          <h2>No chats found</h2>
+          <p>No conversation matches “${esc(query)}”. Try a name or @username.</p>
+        </div>`
+      : `<div class="empty-state inbox-empty">
+          <img class="empty-logo" src="assets/logo.svg" alt="" aria-hidden="true">
+          <h2>No chats yet</h2>
+          <p>Start a private chat with a friend, or create a group for the whole adda.</p>
+        </div>`;
   }
   return conversations.map((item) => {
     const { conversation, others, lastMessage, unread, title } = item;
+    const senderName = lastMessage && conversation.is_group &&
+      lastMessage.sender_id !== currentUser.id
+      ? ((item.members.find((m) => m.id === lastMessage.sender_id) || {}).display_name || "Member")
+      : "";
     const preview = lastMessage
-      ? `${lastMessage.sender_id === currentUser.id ? "You: " : ""}${lastMessage.content}`
+      ? `${lastMessage.sender_id === currentUser.id ? "You: " : senderName ? `${senderName.split(" ")[0]}: ` : ""}${lastMessage.content}`
       : "No messages yet — say salaam!";
     const avatar = conversation.is_group
       ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
       : avatarHtml(others[0]);
-    return `<a class="conversation-row ${conversation.id === activeId ? "active" : ""}"
-        href="#/inbox/${esc(conversation.id)}" data-action="open-conversation" data-id="${esc(conversation.id)}">
-      ${avatar}
+    const when = lastMessage ? lastMessage.created_at : conversation.created_at;
+    return `<a class="conversation-row ${conversation.id === activeId ? "active" : ""} ${unread ? "has-unread" : ""}"
+        href="#/inbox/${esc(conversation.id)}" data-action="open-conversation" data-id="${esc(conversation.id)}"
+        aria-label="Chat with ${esc(title)}${unread ? `, ${unread} unread` : ""}">
+      <span class="conversation-avatar">${avatar}</span>
       <span class="conversation-info">
-        <span class="name"><span class="truncate" title="${esc(title)}">${esc(title)}</span>${unread ? `<span class="badge">${unread}</span>` : ""}</span>
+        <span class="name"><span class="truncate" title="${esc(title)}">${esc(title)}</span></span>
         <span class="preview ${unread ? "unread" : ""}" title="${esc(preview)}">${esc(preview)}</span>
       </span>
-      <span class="post-meta conversation-time">${esc(timeAgo(lastMessage ? lastMessage.created_at : conversation.created_at))}</span>
+      <span class="conversation-side">
+        <span class="conversation-time ${unread ? "unread" : ""}">${esc(conversationTime(when))}</span>
+        ${unread ? `<span class="badge conversation-badge">${unread > 99 ? "99+" : unread}</span>` : ""}
+      </span>
     </a>`;
   }).join("");
 }
@@ -963,20 +1080,78 @@ function inboxActionsHtml() {
     <button type="button" class="btn btn-small" data-action="new-group-chat">${icon("users", "icon icon-sm")} Create group chat</button>`;
 }
 
+/* Instagram-style inbox panel: search on top, then the Messages list.
+   Used on the Inbox page and as the left pane beside an open chat. */
+function inboxPanelHtml(conversations, activeId = "") {
+  return `<section class="card inbox-list inbox-panel" aria-label="Conversations"
+      data-active-conversation="${esc(activeId)}">
+    <div class="inbox-panel-head">
+      <div class="inbox-search search-field">
+        ${icon("search", "icon icon-sm search-field-icon")}
+        <label class="visually-hidden" for="inbox-search">Search conversations or people</label>
+        <input id="inbox-search" type="search" autocomplete="off"
+          placeholder="Search chats or people…" enterkeyhint="search">
+      </div>
+      <div class="inbox-panel-actions">${inboxActionsHtml()}</div>
+      <h2 class="inbox-section-title">Messages</h2>
+    </div>
+    <div class="inbox-conversation-list" id="inbox-conversation-list">
+      ${conversationRowsHtml(conversations, activeId)}
+    </div>
+    <div class="inbox-people-results" id="inbox-people-results"></div>
+  </section>`;
+}
+
+function filterConversations(conversations, query) {
+  const q = query.trim().toLowerCase().replace(/^@/, "");
+  if (!q) return conversations;
+  return conversations.filter((item) => {
+    const haystack = [
+      item.title,
+      item.lastMessage ? item.lastMessage.content : "",
+      ...item.members.map((m) => `${m.display_name} ${m.username}`),
+    ].join(" ").toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+async function searchInboxPeople(query, seq) {
+  const box = document.getElementById("inbox-people-results");
+  if (!box) return;
+  const q = query.trim().replace(/^@/, "");
+  if (q.length < 2) { box.innerHTML = ""; return; }
+  const pattern = `%${q.replace(/[%_,()\\]/g, "")}%`;
+  const { data, error } = await db
+    .from("profiles").select("*").neq("id", currentUser.id)
+    .or(`display_name.ilike.${pattern},username.ilike.${pattern}`)
+    .order("display_name").limit(8);
+  if (error || seq !== inboxSearchSeq) return;
+  const people = data || [];
+  box.innerHTML = people.length ? `<h2 class="inbox-section-title">People</h2>` +
+    people.map((person) => `<div class="conversation-row person-result">
+      <span class="conversation-avatar">${avatarHtml(person)}</span>
+      <span class="conversation-info">
+        <span class="name"><span class="truncate" title="${esc(person.display_name)}">${esc(person.display_name)}</span></span>
+        <span class="preview">@${esc(person.username)}</span>
+      </span>
+      <button type="button" class="btn btn-small btn-primary"
+        data-action="message-person" data-id="${esc(person.id)}">Chat</button>
+    </div>`).join("") : "";
+}
+
 async function renderInbox() {
   viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.", inboxActionsHtml())}${loadingHtml("Loading your chats…")}`;
   const conversations = await loadConversations();
   if (currentView !== "inbox") return;
+  currentConversations = conversations;
   viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.", inboxActionsHtml())}
     <div class="inbox-layout">
-      <section class="card inbox-list" aria-label="Conversations">
-        ${conversationRowsHtml(conversations)}
-      </section>
+      ${inboxPanelHtml(conversations)}
       <section class="card inbox-placeholder" aria-hidden="true">
         <div class="empty-state">
           <img class="empty-logo" src="assets/logo.svg" alt="">
-          <h2>Choose a chat</h2>
-          <p>Pick a conversation on the left, or start a new private or group chat.</p>
+          <h2>Your adda, in your pocket</h2>
+          <p>Pick a conversation, search for a friend above, or start a new private or group chat. Cha gorom, adda hok chorom.</p>
         </div>
       </section>
     </div>`;
@@ -1064,24 +1239,43 @@ async function openAddGroupMember(conversationId, memberIds) {
 
 function messagesHtml(messages, profiles, isGroup, memberRows = currentChatMembers) {
   if (!messages.length) {
-    return `<div class="empty-state">
+    return `<div class="empty-state chat-empty">
       <img class="empty-logo" src="assets/logo.svg" alt="" aria-hidden="true">
       <h2>No messages yet</h2>
       <p>Pour the first cha — say something!</p>
     </div>`;
   }
-  return messages.map((message) => {
+  const lastOwnIndex = messages.map((m) => m.sender_id)
+    .lastIndexOf(currentUser.id);
+  let previousDay = "";
+  return messages.map((message, index) => {
     const mine = message.sender_id === currentUser.id;
     const sender = profiles.get(message.sender_id);
-    return `<div class="message ${mine ? "mine" : ""}" data-message-id="${esc(message.id)}">
-      ${mine ? "" : avatarHtml(sender, "sm")}
+    const prev = messages[index - 1];
+    const next = messages[index + 1];
+    const groupedWith = (other) => other &&
+      other.sender_id === message.sender_id &&
+      sameLocalDay(other.created_at, message.created_at) &&
+      Math.abs(new Date(other.created_at) - new Date(message.created_at)) < 5 * 60 * 1000;
+    const groupStart = !groupedWith(prev);
+    const groupEnd = !groupedWith(next);
+    const groupClass = groupStart && groupEnd ? "group-single"
+      : groupStart ? "group-start" : groupEnd ? "group-end" : "group-middle";
+    const day = new Date(message.created_at).toDateString();
+    const separator = day !== previousDay
+      ? `<div class="date-separator" role="separator"><span>${esc(dateSeparatorLabel(message.created_at))}</span></div>`
+      : "";
+    previousDay = day;
+    const showStatus = mine && index === lastOwnIndex;
+    return `${separator}<div class="message ${mine ? "mine" : "theirs"} ${groupClass}" data-message-id="${esc(message.id)}">
+      ${mine ? "" : `<span class="message-avatar-slot">${groupEnd ? avatarHtml(sender, "sm") : ""}</span>`}
       <div class="message-main">
-        ${!mine && isGroup ? `<div class="message-sender truncate" title="${esc(sender ? sender.display_name : "Former member")}">${esc(sender ? sender.display_name : "Former member")}</div>` : ""}
+        ${!mine && isGroup && groupStart ? `<div class="message-sender truncate" title="${esc(sender ? sender.display_name : "Former member")}">${esc(sender ? sender.display_name : "Former member")}</div>` : ""}
         <div class="message-bubble">${esc(message.content)}</div>
-        <div class="message-meta">
-          <span class="message-time">${esc(message.pending ? "Sending…" : timeAgo(message.created_at))}</span>
-          ${mine ? messageStatusHtml(message, memberRows, profiles, isGroup) : ""}
-        </div>
+        ${groupEnd || showStatus ? `<div class="message-meta">
+          <span class="message-time">${esc(message.pending ? "Sending…" : messageClock(message.created_at))}</span>
+          ${showStatus ? messageStatusHtml(message, memberRows, profiles, isGroup) : ""}
+        </div>` : ""}
       </div>
     </div>`;
   }).join("");
@@ -1161,16 +1355,16 @@ async function renderChat(params = {}) {
     : (others[0] ? others[0].display_name : "Former member");
 
   if (currentView !== "chat") return;
+  currentConversations = conversations;
   currentChatIsGroup = conversation.is_group;
   document.title = `${title} · Inbox · Mamar Tong`;
   viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.", inboxActionsHtml())}
     <div class="inbox-layout chat-layout">
-      <section class="card inbox-list" aria-label="Conversations">
-        ${conversationRowsHtml(conversations, conversation.id)}
-      </section>
+      ${inboxPanelHtml(conversations, conversation.id)}
       <section class="card chat-card" aria-label="Chat with ${esc(title)}">
         <div class="chat-head">
-          <a class="btn btn-small chat-back" href="#/inbox" data-nav="inbox">${icon("back", "icon icon-sm")} Inbox</a>
+          <a class="chat-icon-btn chat-back" href="#/inbox" data-nav="inbox"
+            aria-label="Back to Inbox" title="Back to Inbox">${icon("back")}</a>
           ${conversation.is_group
             ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
             : avatarHtml(others[0])}
@@ -1178,24 +1372,32 @@ async function renderChat(params = {}) {
             <h2 class="truncate" title="${esc(title)}">${esc(title)}</h2>
             <div class="chat-members truncate" title="${esc(conversation.is_group ? members.map((m) => m.display_name).join(", ") : (others[0] ? `@${others[0].username}` : ""))}">
               ${conversation.is_group
-                ? `${members.length} members: ${esc(members.map((m) => m.display_name).join(", "))}`
-                : `Private chat${others[0] ? ` with @${esc(others[0].username)}` : ""}`}
+                ? `${members.length} members · ${esc(members.map((m) => m.display_name.split(" ")[0]).join(", "))}`
+                : (others[0] ? `@${esc(others[0].username)}` : "Private chat")}
             </div>
           </div>
-          ${conversation.is_group
-            ? `<button type="button" class="btn btn-small" data-action="open-add-member"
-                 data-id="${esc(conversation.id)}" data-members="${esc(memberIds.join(","))}">${icon("userPlus", "icon icon-sm")} Add people</button>`
-            : ""}
-          <button type="button" class="btn btn-small btn-ghost" data-action="leave-conversation"
-            data-id="${esc(conversation.id)}" data-group="${conversation.is_group ? "1" : ""}">Leave</button>
+          <div class="chat-head-actions">
+            ${conversation.is_group
+              ? `<button type="button" class="chat-icon-btn" data-action="open-add-member"
+                   data-id="${esc(conversation.id)}" data-members="${esc(memberIds.join(","))}"
+                   aria-label="Add people to group" title="Add people">${icon("userPlus")}</button>`
+              : (others[0] ? `<button type="button" class="chat-icon-btn" data-action="open-profile"
+                   data-id="${esc(others[0].id)}" data-username="${esc(others[0].username)}"
+                   aria-label="View ${esc(title)}'s profile" title="View profile">${icon("user")}</button>` : "")}
+            <button type="button" class="chat-icon-btn chat-leave" data-action="leave-conversation"
+              data-id="${esc(conversation.id)}" data-group="${conversation.is_group ? "1" : ""}"
+              aria-label="${conversation.is_group ? "Leave group" : "Leave chat"}"
+              title="${conversation.is_group ? "Leave group" : "Leave chat"}">${icon("logout")}</button>
+          </div>
         </div>
         <div class="chat-messages" id="chat-messages">${loadingHtml("Loading messages…")}</div>
         <form class="chat-form" id="chat-form" data-conversation="${esc(conversation.id)}">
           <label class="visually-hidden" for="chat-input">Write a message</label>
           <textarea id="chat-input" class="auto-grow" rows="1" data-max-height="160"
             maxlength="4000" autocomplete="off"
-            placeholder="Write a message…" enterkeyhint="send"></textarea>
-          <button type="submit" class="btn btn-primary chat-send">${icon("send", "icon icon-sm")} <span>Send</span></button>
+            placeholder="Message…" enterkeyhint="send"></textarea>
+          <button type="submit" class="chat-send" id="chat-send" disabled
+            aria-label="Send message" title="Send">${icon("send")}</button>
         </form>
       </section>
     </div>`;
@@ -1926,9 +2128,22 @@ document.addEventListener("click", async (event) => {
         break;
 
       case "open-profile":
+        closeModal();
         navigate("profile", btn.dataset.username
           ? { username: btn.dataset.username } : { id });
         break;
+
+      case "view-reactions":
+        await openReactionsModal(id);
+        break;
+
+      case "reaction-tab": {
+        const root = document.getElementById("modal-root");
+        root.querySelector(".modal").innerHTML = reactionModalHtml(btn.dataset.tab || "all");
+        const activeTab = root.querySelector(".reaction-tab.active");
+        if (activeTab) activeTab.focus();
+        break;
+      }
 
       case "edit-profile":
         navigate("edit-profile");
@@ -2143,8 +2358,30 @@ document.addEventListener("click", async (event) => {
 });
 
 document.addEventListener("input", (event) => {
-  if (event.target.matches && event.target.matches("textarea.auto-grow")) {
-    autoGrow(event.target);
+  const el = event.target;
+  if (!el.matches) return;
+  if (el.matches("textarea.auto-grow")) autoGrow(el);
+  if (el.id === "chat-input") {
+    const send = document.getElementById("chat-send");
+    const hasText = el.value.trim().length > 0;
+    if (send) send.disabled = !hasText;
+    const form = document.getElementById("chat-form");
+    if (form) form.classList.toggle("has-text", hasText);
+  }
+  if (el.id === "inbox-search") {
+    const query = el.value;
+    const panel = el.closest(".inbox-panel");
+    const list = document.getElementById("inbox-conversation-list");
+    if (list) {
+      list.innerHTML = conversationRowsHtml(
+        filterConversations(currentConversations, query),
+        panel ? panel.dataset.activeConversation : "", query.trim());
+    }
+    const seq = ++inboxSearchSeq;
+    clearTimeout(inboxSearchTimer);
+    inboxSearchTimer = setTimeout(() => {
+      searchInboxPeople(query, seq).catch(() => {});
+    }, 250);
   }
 });
 
@@ -2438,6 +2675,9 @@ document.addEventListener("submit", async (event) => {
         }
       }
       resetTextBox(input);
+      const sendBtn = document.getElementById("chat-send");
+      if (sendBtn) sendBtn.disabled = true;
+      form.classList.remove("has-text");
       input.focus();
       const { error } = await db.from("messages").insert({
         conversation_id: conversationId,
@@ -2448,6 +2688,9 @@ document.addEventListener("submit", async (event) => {
         if (pendingEl) pendingEl.remove();
         input.value = content;
         autoGrow(input);
+        const sendBtn2 = document.getElementById("chat-send");
+        if (sendBtn2) sendBtn2.disabled = false;
+        form.classList.add("has-text");
         throw error;
       }
       if (pendingEl) pendingEl.remove();
