@@ -224,11 +224,12 @@ or username + password. There is nothing to install.
   widen access. Best practice: give Mamar Tong its own fresh project.
 - **Your data** lives in your Supabase project, under your account. The
   tables are visible in **Table Editor** if you are ever curious.
-- **Moderation:** this is a friendly, small-scale site. There is no admin
-  panel yet; if someone misbehaves, you can remove their account in
-  Supabase → **Authentication → Users**. Know what that does: their profile,
-  posts, comments, and messages are deleted with the account. Groups they
-  created stay alive for the remaining members.
+- **Moderation:** the owner gets an **Admin dashboard** in the site itself
+  (see “Admin dashboard & reports” at the end of this README). If someone
+  truly misbehaves, you can still remove their account in Supabase →
+  **Authentication → Users**. Know what that does: their profile, posts,
+  comments, and messages are deleted with the account. Groups they created
+  stay alive for the remaining members.
 - **Group history:** someone added to a group chat sees messages from when
   they join, not the earlier history. Leaving and rejoining works the same
   way.
@@ -300,3 +301,42 @@ supabase/functions/username-login/index.ts
   Like/Love/Haha) to see everyone who reacted, with All / Like / Love /
   Haha tabs. Tap a person to open their profile. The Like/Love/Haha
   buttons themselves still add, switch or remove your reaction.
+
+## Admin dashboard & reports
+
+The owner can see how Mamar Tong is doing from inside the site: total
+users, accounts created today / in the last 14 days (with a small chart),
+post and message counts, conversations, recent accounts and posts, top
+posters, a users list, and a reports queue. It lives at `#/admin` and
+appears in the menu only for admin accounts.
+
+**Security:** this is enforced in the database, not just hidden in the
+page. Admin numbers come from `admin_*` database functions that first
+check `profiles.is_admin`; a normal member calling them directly gets
+“Admins only” and no data. Members cannot make themselves admin from the
+website (the column is blocked by database grants and a trigger). No
+email addresses are ever shown in the dashboard.
+
+**One-time setup on an existing install:**
+
+1. Run `supabase/migrations/20261227_admin_dashboard.sql` once in
+   Supabase → **SQL Editor** → **Run** (safe to re-run). Fresh installs
+   get everything from `supabase/schema.sql` automatically.
+2. Make yourself admin — in the SQL Editor, run this with your own
+   @username:
+
+   ```sql
+   update public.profiles set is_admin = true where username = 'your_username';
+   ```
+
+3. Refresh the site. An **Admin** entry appears in the menu bar, drawer,
+   sidebar and bottom bar. To remove admin access later, run the same
+   update with `is_admin = false`.
+
+**Reports:** members can tap **Report** on someone else's post or profile,
+pick a reason (Spam / Harassment / Inappropriate / Other) and add details.
+Reports land in the dashboard's **Reports** tab, where the admin can
+**Resolve** or **Dismiss** them (and reopen if needed). The person
+reported is not told who reported them, and members can only ever read
+their own reports. Until the migration above is run, the Report button
+politely says reporting is not set up yet.

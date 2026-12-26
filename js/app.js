@@ -115,6 +115,9 @@ const ICON_PATHS = {
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   checkDouble: '<path d="m2.5 13.5 4 4L15 9"/><path d="m11 17.5 1.5 1.5L21 10.5"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  shield: '<path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4.5"/>',
+  chart: '<path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H2"/>',
+  flag: '<path d="M5 21V4"/><path d="M5 4h13l-2.5 4L18 12H5"/>',
 };
 
 function icon(name, className = "icon") {
@@ -502,6 +505,11 @@ function postHtml(item) {
       </button>
       <button type="button" class="btn btn-small btn-action" data-action="share-post" data-id="${esc(post.id)}"
         data-visibility="${esc(post.visibility)}">${icon("share", "icon icon-sm")} Share</button>
+      ${post.author_id !== currentUser.id
+        ? `<button type="button" class="btn btn-small btn-action" data-action="report-post"
+             data-id="${esc(post.id)}" data-author="${esc(post.author_id)}"
+             aria-label="Report this post" title="Report this post">${icon("flag", "icon icon-sm")} Report</button>`
+        : ""}
     </div>
     <div class="comments" id="comments-${esc(post.id)}" hidden></div>
   </article>`;
@@ -836,9 +844,15 @@ async function renderProfile(params = {}) {
         ${avatarHtml(profile, "lg")}
         <div class="who">
           <h1>${esc(profile.display_name)}</h1>
-          <div class="profile-username">@${esc(profile.username)}</div>
+          <div class="profile-username">@${esc(profile.username)}
+            ${profile.is_admin ? `<span class="admin-badge">${icon("shield", "icon icon-xs")} Admin</span>` : ""}</div>
         </div>
-        <div class="person-actions">${personActionsHtml(profile, friendState(friendships, profile.id))}</div>
+        <div class="person-actions">${personActionsHtml(profile, friendState(friendships, profile.id))}
+          ${isSelf ? "" : `<button type="button" class="btn btn-small btn-ghost"
+            data-action="report-user" data-id="${esc(profile.id)}"
+            data-name="${esc(profile.display_name)}"
+            aria-label="Report ${esc(profile.display_name)}" title="Report this person">${icon("flag", "icon icon-sm")} Report</button>`}
+        </div>
       </div>
       ${profile.bio ? `<p class="profile-bio">${esc(profile.bio)}</p>` : ""}
       <p class="profile-facts">
@@ -1418,6 +1432,331 @@ async function renderChat(params = {}) {
   }, 5000);
 }
 
+/* ---------------- Views: Admin dashboard ----------------
+   Owner-only page (#/admin). The menu entry is hidden for non-admins,
+   but that is only cosmetics: every number here comes from admin_* RPC
+   functions that check profiles.is_admin in the database first, so a
+   normal member calling them directly gets "Admins only" and no data.
+   No emails are ever shown. */
+
+let adminTab = "overview";        // overview | users | reports
+let adminReportFilter = "open";   // open | all
+let adminData = null;             // { overview, users, reports }
+let adminLoading = false;
+
+function isCurrentUserAdmin() {
+  return Boolean(currentProfile && currentProfile.is_admin === true);
+}
+
+function adminNumber(value) {
+  return Number(value || 0).toLocaleString();
+}
+
+function adminDate(iso) {
+  if (!iso) return "";
+  return new Date(iso).toLocaleDateString(undefined, {
+    day: "numeric", month: "short", year: "numeric",
+  });
+}
+
+async function loadAdminData() {
+  const [overview, users, reports] = await Promise.all([
+    db.rpc("admin_overview"),
+    db.rpc("admin_list_users"),
+    db.rpc("admin_list_reports", { status_filter: adminReportFilter }),
+  ]);
+  if (overview.error) throw overview.error;
+  if (users.error) throw users.error;
+  if (reports.error) throw reports.error;
+  adminData = {
+    overview: overview.data || {},
+    users: users.data || [],
+    reports: reports.data || [],
+  };
+  return adminData;
+}
+
+function adminStatCard(iconName, label, value, sub = "", tone = "") {
+  return `<section class="card admin-stat ${tone}">
+    <span class="admin-stat-icon" aria-hidden="true">${icon(iconName)}</span>
+    <span class="admin-stat-text">
+      <span class="admin-stat-value">${esc(adminNumber(value))}</span>
+      <span class="admin-stat-label">${esc(label)}</span>
+      ${sub ? `<span class="admin-stat-sub">${esc(sub)}</span>` : ""}
+    </span>
+  </section>`;
+}
+
+function adminSignupsChartHtml(days) {
+  const rows = Array.isArray(days) ? days : [];
+  if (!rows.length) return `<p class="post-meta">No signup data yet.</p>`;
+  const max = Math.max(1, ...rows.map((d) => Number(d.count || 0)));
+  const bars = rows.map((d) => {
+    const count = Number(d.count || 0);
+    const height = Math.max(4, Math.round((count / max) * 100));
+    const label = new Date(`${d.date}T00:00:00`).toLocaleDateString(undefined, {
+      day: "numeric", month: "short",
+    });
+    return `<div class="admin-bar-col" title="${esc(label)}: ${count} new ${count === 1 ? "account" : "accounts"}">
+      <span class="admin-bar-value">${count || ""}</span>
+      <span class="admin-bar-track"><span class="admin-bar" style="height:${height}%"></span></span>
+      <span class="admin-bar-label">${esc(label)}</span>
+    </div>`;
+  }).join("");
+  return `<div class="admin-chart" role="img"
+      aria-label="Accounts created per day, last 14 days">${bars}</div>`;
+}
+
+function adminPersonLine(person, subHtml) {
+  const profile = {
+    display_name: person.display_name || person.author_display_name || "Former member",
+    avatar_color: person.avatar_color || person.author_avatar_color,
+  };
+  const username = person.username || person.author_username || "";
+  return `<div class="admin-row">
+    ${avatarHtml(profile)}
+    <div class="admin-row-info">
+      <button type="button" class="post-author truncate"
+        title="${esc(profile.display_name)}" data-action="open-profile"
+        data-username="${esc(username)}">${esc(profile.display_name)}</button>
+      <div class="sub truncate">@${esc(username)}${subHtml ? ` · ${subHtml}` : ""}</div>
+    </div>
+    ${person.is_admin ? `<span class="admin-badge">${icon("shield", "icon icon-xs")} Admin</span>` : ""}
+  </div>`;
+}
+
+function adminOverviewHtml(o) {
+  const conversations = Number(o.conversations_private || 0) +
+    Number(o.conversations_group || 0);
+  const recentAccounts = (o.recent_accounts || []).map((person) =>
+    adminPersonLine(person, `joined ${esc(adminDate(person.created_at))}`)).join("");
+  const recentPosts = (o.recent_posts || []).map((post) => `
+    <div class="admin-row">
+      ${avatarHtml({
+        display_name: post.author_display_name,
+        avatar_color: post.author_avatar_color,
+      })}
+      <div class="admin-row-info">
+        <a class="post-author truncate" href="#/post/${esc(post.id)}"
+          title="Open post">${esc(post.snippet || "(shared post)")}</a>
+        <div class="sub truncate">@${esc(post.author_username || "unknown")} ·
+          ${esc(timeAgo(post.created_at))} ·
+          ${post.visibility === "friends" ? "Friends only" : "Everyone"}</div>
+      </div>
+    </div>`).join("");
+  const topPosters = (o.top_posters || []).map((person) =>
+    adminPersonLine(person,
+      `${adminNumber(person.post_count)} ${Number(person.post_count) === 1 ? "post" : "posts"}`)).join("");
+
+  return `
+    <div class="admin-stats">
+      ${adminStatCard("users", "Total users", o.total_users,
+        `${adminNumber(o.users_last_7_days)} new in 7 days`)}
+      ${adminStatCard("userPlus", "Accounts today", o.users_today, "", "tone-amber")}
+      ${adminStatCard("home", "Posts", o.total_posts,
+        `${adminNumber(o.posts_today)} today`)}
+      ${adminStatCard("message", "Messages", o.total_messages,
+        `${adminNumber(o.messages_today)} today`, "tone-amber")}
+      ${adminStatCard("flag", "Open reports", o.reports_open,
+        `${adminNumber(o.reports_total)} total`,
+        Number(o.reports_open) ? "tone-alert" : "")}
+      ${adminStatCard("inbox", "Conversations", conversations,
+        `${adminNumber(o.conversations_private)} private · ${adminNumber(o.conversations_group)} group`)}
+    </div>
+
+    <section class="card admin-panel">
+      <h2>${icon("chart", "icon icon-sm")} Accounts created — last 14 days</h2>
+      ${adminSignupsChartHtml(o.signups_by_day)}
+      <div class="admin-mini-stats">
+        <span><strong>${adminNumber(o.total_comments)}</strong> comments</span>
+        <span><strong>${adminNumber(o.total_reactions)}</strong> reactions</span>
+        <span><strong>${adminNumber(o.friendships_accepted)}</strong> friendships</span>
+        <span><strong>${adminNumber(o.friendships_pending)}</strong> pending requests</span>
+      </div>
+    </section>
+
+    <div class="admin-columns">
+      <section class="card admin-panel">
+        <h2>Recent accounts</h2>
+        ${recentAccounts || `<p class="post-meta">No accounts yet.</p>`}
+      </section>
+      <section class="card admin-panel">
+        <h2>Recent posts</h2>
+        ${recentPosts || `<p class="post-meta">No posts yet.</p>`}
+      </section>
+    </div>
+
+    <section class="card admin-panel">
+      <h2>Top posters</h2>
+      ${topPosters || `<p class="post-meta">No posts yet.</p>`}
+    </section>`;
+}
+
+function adminUsersHtml(users) {
+  if (!users.length) {
+    return emptyHtml("users", "Nobody has joined yet.", "No users");
+  }
+  const rows = users.map((user) => `
+    <div class="admin-user-row">
+      <div class="admin-user-who">
+        ${avatarHtml(user)}
+        <div class="admin-row-info">
+          <button type="button" class="post-author truncate"
+            title="${esc(user.display_name)}" data-action="open-profile"
+            data-username="${esc(user.username)}">${esc(user.display_name)}</button>
+          <div class="sub truncate">@${esc(user.username)}</div>
+        </div>
+        ${user.is_admin ? `<span class="admin-badge">${icon("shield", "icon icon-xs")} Admin</span>` : ""}
+      </div>
+      <div class="admin-user-meta">
+        <span>Joined ${esc(adminDate(user.created_at))}</span>
+        <span><strong>${adminNumber(user.post_count)}</strong> posts</span>
+        <span><strong>${adminNumber(user.message_count)}</strong> messages</span>
+        <span><strong>${adminNumber(user.friend_count)}</strong> friends</span>
+      </div>
+    </div>`).join("");
+  return `<section class="card admin-panel">
+    <h2>Users (${adminNumber(users.length)})</h2>
+    <p class="post-meta admin-panel-sub">Newest first. Emails are never shown here.</p>
+    ${rows}
+  </section>`;
+}
+
+function adminReportsHtml(reports) {
+  const filterTabs = [["open", "Open"], ["all", "All"]].map(([key, label]) => `
+    <button type="button" class="reaction-tab ${adminReportFilter === key ? "active" : ""}"
+      data-action="admin-report-filter" data-filter="${key}"
+      aria-pressed="${adminReportFilter === key}">${label}</button>`).join("");
+
+  const rows = reports.map((report) => {
+    const target = report.reported_post_id
+      ? `post by @${esc(report.post_author_username || report.reported_username || "unknown")}`
+      : `user @${esc(report.reported_username || "unknown")}`;
+    const actions = report.status === "open"
+      ? `<button type="button" class="btn btn-small btn-primary"
+           data-action="admin-report-status" data-id="${esc(report.id)}"
+           data-status="resolved">${icon("check", "icon icon-sm")} Resolve</button>
+         <button type="button" class="btn btn-small btn-ghost"
+           data-action="admin-report-status" data-id="${esc(report.id)}"
+           data-status="dismissed">Dismiss</button>`
+      : `<button type="button" class="btn btn-small btn-ghost"
+           data-action="admin-report-status" data-id="${esc(report.id)}"
+           data-status="open">Reopen</button>`;
+    return `<article class="admin-report">
+      <div class="admin-report-head">
+        <span class="admin-status admin-status-${esc(report.status)}">${esc(report.status)}</span>
+        <span class="post-meta">${esc(timeAgo(report.created_at))} · ${esc(adminDate(report.created_at))}</span>
+      </div>
+      <p class="admin-report-reason">${esc(report.reason)}</p>
+      <p class="post-meta">Reported by
+        <button type="button" class="admin-inline-link" data-action="open-profile"
+          data-username="${esc(report.reporter_username || "")}">@${esc(report.reporter_username || "unknown")}</button>
+        · about ${target}</p>
+      ${report.post_snippet
+        ? `<blockquote class="admin-report-snippet">${esc(report.post_snippet)}</blockquote>`
+        : ""}
+      <div class="admin-report-actions">
+        ${report.reported_post_id
+          ? `<a class="btn btn-small" href="#/post/${esc(report.reported_post_id)}">View post</a>`
+          : ""}
+        ${report.reported_username
+          ? `<button type="button" class="btn btn-small" data-action="open-profile"
+               data-username="${esc(report.reported_username)}">View user</button>`
+          : ""}
+        <span class="spacer"></span>${actions}
+      </div>
+    </article>`;
+  }).join("");
+
+  return `<section class="card admin-panel">
+    <h2>Reports</h2>
+    <div class="reaction-tabs admin-filter-tabs" role="group"
+      aria-label="Filter reports">${filterTabs}</div>
+    ${rows || `<div class="empty-state">
+        <span class="empty-icon" aria-hidden="true">${icon("check", "icon icon-lg")}</span>
+        <h2>${adminReportFilter === "open" ? "No open reports" : "No reports yet"}</h2>
+        <p>${adminReportFilter === "open"
+          ? "All clear — nothing waiting for you."
+          : "When members report a post or person, it will show up here."}</p>
+      </div>`}
+  </section>`;
+}
+
+function adminPageHtml() {
+  const o = adminData.overview;
+  const tabs = [
+    ["overview", "Overview", "chart"],
+    ["users", `Users (${adminNumber(o.total_users)})`, "users"],
+    ["reports", `Reports${Number(o.reports_open) ? ` (${adminNumber(o.reports_open)} open)` : ""}`, "flag"],
+  ].map(([key, label, iconName]) => `
+    <button type="button" class="admin-tab ${adminTab === key ? "active" : ""}"
+      data-action="admin-tab" data-tab="${key}"
+      aria-pressed="${adminTab === key}">${icon(iconName, "icon icon-sm")} ${esc(label)}</button>`).join("");
+
+  const body = adminTab === "users"
+    ? adminUsersHtml(adminData.users)
+    : adminTab === "reports"
+      ? adminReportsHtml(adminData.reports)
+      : adminOverviewHtml(o);
+
+  return `${pageHeadHtml("Admin dashboard",
+      "Accounts, posts, messages and reports — only admins can see this.",
+      `<button type="button" class="btn btn-small" data-action="admin-refresh">
+         ${icon("refresh", "icon icon-sm")} Refresh</button>`)}
+    <div class="admin-tabs" role="group" aria-label="Admin sections">${tabs}</div>
+    ${body}`;
+}
+
+async function renderAdmin() {
+  if (!isCurrentUserAdmin()) {
+    // No RPC is even called: the database would refuse anyway.
+    viewEl.innerHTML = `${pageHeadHtml("Admin", "Owner tools for Mamar Tong.")}
+      <div class="card empty-state">
+        <span class="empty-icon" aria-hidden="true">${icon("lock", "icon icon-lg")}</span>
+        <h2>Admins only</h2>
+        <p>This page is for the Mamar Tong owner. Your account does not have
+           admin access, so there is nothing to see here.</p>
+        <p style="margin-top:18px"><a class="btn btn-primary" href="#/home" data-nav="home">
+          ${icon("home", "icon icon-sm")} Go to Home</a></p>
+      </div>`;
+    return;
+  }
+  viewEl.innerHTML = `${pageHeadHtml("Admin dashboard",
+    "Accounts, posts, messages and reports — only admins can see this.")}
+    ${loadingHtml("Loading admin dashboard…")}`;
+  await loadAdminData();
+  if (currentView !== "admin") return;
+  viewEl.innerHTML = adminPageHtml();
+}
+
+/* Report a post or a person. The row lands in public.reports; only the
+   reporter and admins (via RPC) can ever read it. */
+function openReportModal({ postId = "", userId = "", label = "" } = {}) {
+  const reasons = ["Spam", "Harassment", "Inappropriate", "Other"];
+  openModal(`<h2>Report ${esc(label || "this")}</h2>
+    <p class="post-meta">Tell the admin what is wrong. The other person will
+      not be told who reported them.</p>
+    <form id="report-form" data-post="${esc(postId)}" data-user="${esc(userId)}">
+      <div class="field">
+        <label for="report-reason">Reason</label>
+        <select id="report-reason" required>
+          ${reasons.map((r) => `<option value="${r}">${r}</option>`).join("")}
+        </select>
+      </div>
+      <div class="field">
+        <label for="report-details">Details (optional)</label>
+        <textarea id="report-details" class="auto-grow" data-max-height="160"
+          maxlength="900" rows="2"
+          placeholder="Anything the admin should know?"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close-modal-button>Cancel</button>
+        <button type="submit" class="btn btn-primary">
+          ${icon("flag", "icon icon-sm")} Send report</button>
+      </div>
+    </form>`);
+}
+
 /* ---------------- Auth screens ---------------- */
 
 function authHeroHtml() {
@@ -1566,6 +1905,7 @@ const PAGE_TITLES = {
   profile: "Profile",
   "edit-profile": "Edit profile",
   post: "Post",
+  admin: "Admin",
   "not-found": "Page not found",
 };
 
@@ -1590,6 +1930,7 @@ const RENDERERS = {
   profile: renderProfile,
   "edit-profile": async () => renderEditProfile(),
   post: (params) => renderSinglePost(params.id),
+  admin: renderAdmin,
   "not-found": async () => renderNotFound(),
 };
 
@@ -1611,6 +1952,7 @@ function routePathFor(viewName, params = {}) {
       return key ? `#/profile/${encodeURIComponent(key)}` : "#/profile";
     }
     case "edit-profile": return "#/edit-profile";
+    case "admin": return "#/admin";
     case "post": return `#/post/${encodeURIComponent(params.id || "")}`;
     default: return `#/${viewName}`;
   }
@@ -1648,6 +1990,7 @@ function parseRoute(hash = window.location.hash) {
         ? { view: "profile", params: { username: arg }, path: routePathFor("profile", { username: arg }) }
         : { view: "profile", params: {}, path: "#/profile" };
     case "edit-profile": return { view: "edit-profile", params: {}, path: "#/edit-profile" };
+    case "admin": return { view: "admin", params: {}, path: "#/admin" };
     case "post":
       return arg
         ? { view: "post", params: { id: arg }, path: routePathFor("post", { id: arg }) }
@@ -1692,6 +2035,12 @@ function updateShellProfile() {
   setText("user-menu-username", `@${currentProfile.username}`);
   setText("drawer-display-name", currentProfile.display_name);
   setText("drawer-username", `@${currentProfile.username}`);
+  // Admin entries exist in the shell but stay hidden unless this account
+  // is an admin (pre-migration profiles have no is_admin -> hidden).
+  const showAdmin = currentProfile.is_admin === true;
+  document.querySelectorAll("[data-admin-nav]").forEach((el) => {
+    el.hidden = !showAdmin;
+  });
 }
 
 async function navigate(viewName, params = {}, options = {}) {
@@ -2248,6 +2597,58 @@ document.addEventListener("click", async (event) => {
         await openEditPostModal(id);
         break;
 
+      case "report-post":
+        openReportModal({
+          postId: id, userId: btn.dataset.author || "", label: "this post",
+        });
+        break;
+
+      case "report-user":
+        openReportModal({
+          userId: id,
+          label: btn.dataset.name ? btn.dataset.name : "this person",
+        });
+        break;
+
+      case "admin-tab":
+        adminTab = btn.dataset.tab || "overview";
+        if (adminData && currentView === "admin") {
+          viewEl.innerHTML = adminPageHtml();
+        }
+        break;
+
+      case "admin-refresh":
+        if (adminLoading) break;
+        adminLoading = true;
+        try {
+          await loadAdminData();
+          if (currentView === "admin") viewEl.innerHTML = adminPageHtml();
+          toast("Admin dashboard refreshed.");
+        } finally {
+          adminLoading = false;
+        }
+        break;
+
+      case "admin-report-filter":
+        adminReportFilter = btn.dataset.filter || "open";
+        await loadAdminData();
+        if (currentView === "admin") viewEl.innerHTML = adminPageHtml();
+        break;
+
+      case "admin-report-status": {
+        const { error } = await db.rpc("admin_set_report_status", {
+          report_id: id, new_status: btn.dataset.status,
+        });
+        if (error) throw error;
+        toast(btn.dataset.status === "resolved"
+          ? "Report resolved."
+          : btn.dataset.status === "dismissed"
+            ? "Report dismissed." : "Report reopened.");
+        await loadAdminData();
+        if (currentView === "admin") viewEl.innerHTML = adminPageHtml();
+        break;
+      }
+
       case "delete-post": {
         const ok = await confirmModal("Delete post?",
           "This post, its comments and reactions will be deleted.", "Delete");
@@ -2699,6 +3100,36 @@ document.addEventListener("submit", async (event) => {
         { force: true, scrollToLatest: true });
       await db.rpc("mark_conversation_read", { conv_id: conversationId });
       refreshBadges();
+    }
+
+    else if (form.id === "report-form") {
+      event.preventDefault();
+      setBusy(true);
+      const category = document.getElementById("report-reason").value;
+      const details = document.getElementById("report-details").value.trim();
+      const reason = details ? `${category} — ${details}` : category;
+      const { error } = await db.from("reports").insert({
+        reporter_id: currentUser.id,
+        reported_post_id: form.dataset.post || null,
+        reported_user_id: form.dataset.user || null,
+        reason: reason.slice(0, 1000),
+      });
+      if (error) {
+        const msg = error.message || "";
+        if (/duplicate key|unique/i.test(msg)) {
+          closeModal();
+          toast("You already reported this — the admin can see it. Thank you.");
+          return;
+        }
+        if (/relation .*reports.* does not exist|schema cache|Could not find the table/i.test(msg)) {
+          closeModal();
+          toast("Reporting is not set up yet — please tell the admin directly.", true);
+          return;
+        }
+        throw error;
+      }
+      closeModal();
+      toast("Report sent. Thank you.");
     }
 
     else if (form.id === "edit-profile-form") {
