@@ -410,7 +410,8 @@ function postHtml(item) {
         <div class="post-meta">@${esc(author ? author.username : "unknown")} · ${esc(timeAgo(post.created_at))} · ${visibilityLabel}</div>
       </div>
       ${post.author_id === currentUser.id
-        ? `<button type="button" class="btn btn-small btn-ghost btn-icon-only" data-action="delete-post" data-id="${esc(post.id)}" aria-label="Delete post" title="Delete post">${icon("trash", "icon icon-sm")}</button>`
+        ? `<button type="button" class="btn btn-small btn-ghost" data-action="edit-post" data-id="${esc(post.id)}" aria-label="Edit post" title="Edit post">${icon("edit", "icon icon-sm")} Edit</button>
+           <button type="button" class="btn btn-small btn-ghost btn-icon-only" data-action="delete-post" data-id="${esc(post.id)}" aria-label="Delete post" title="Delete post">${icon("trash", "icon icon-sm")}</button>`
         : ""}
     </div>
     ${post.content ? `<p class="post-content">${esc(post.content)}</p>` : ""}
@@ -1426,6 +1427,52 @@ function openShareModal(postId, originalVisibility) {
     </form>`);
 }
 
+/* Edit your own post: same modal pattern as Share. The post is re-fetched
+   so the editor always starts from the latest saved text/visibility.
+   Row Level Security (posts_update) only allows the author to update. */
+async function openEditPostModal(postId) {
+  const { data: post, error } = await db
+    .from("posts").select("*").eq("id", postId).single();
+  if (error) throw error;
+  if (!post || post.author_id !== currentUser.id) {
+    toast("You can only edit your own posts.", true);
+    return;
+  }
+
+  // A share of a friends-only original must stay friends-only (the database
+  // trigger enforces this too) — don't even offer "Everyone" then.
+  let friendsOnlyLocked = false;
+  if (post.shared_post_id) {
+    const { data: original } = await db
+      .from("posts").select("visibility").eq("id", post.shared_post_id).single();
+    friendsOnlyLocked = !original || original.visibility === "friends";
+  }
+
+  const isShared = Boolean(post.shared_post_id);
+  openModal(`<h2>Edit post</h2>
+    <form id="edit-post-form" data-post="${esc(post.id)}" data-shared="${isShared ? "1" : ""}">
+      <div class="field">
+        <label for="edit-post-content">${isShared ? "Your words about this share" : "Post"}</label>
+        <textarea id="edit-post-content" maxlength="5000" rows="5"
+          placeholder="${isShared ? "Say something about this post…" : "What's on your mind?"}">${esc(post.content)}</textarea>
+      </div>
+      <div class="field">
+        <label for="edit-post-visibility">Who can see this post?</label>
+        <select id="edit-post-visibility">
+          ${friendsOnlyLocked ? "" : `<option value="everyone" ${post.visibility === "everyone" ? "selected" : ""}>Everyone on Mamar Tong</option>`}
+          <option value="friends" ${post.visibility === "friends" || friendsOnlyLocked ? "selected" : ""}>Friends only</option>
+        </select>
+        ${friendsOnlyLocked
+          ? `<div class="hint">The original post is friends-only, so this share stays friends-only too.</div>`
+          : ""}
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close-modal-button>Cancel</button>
+        <button type="submit" class="btn btn-primary">${icon("check", "icon icon-sm")} Save changes</button>
+      </div>
+    </form>`);
+}
+
 /* ---------------- Click actions ---------------- */
 
 document.addEventListener("click", async (event) => {
@@ -1584,6 +1631,10 @@ document.addEventListener("click", async (event) => {
 
       case "share-post":
         openShareModal(id, btn.dataset.visibility);
+        break;
+
+      case "edit-post":
+        await openEditPostModal(id);
         break;
 
       case "delete-post": {
@@ -1895,6 +1946,27 @@ document.addEventListener("submit", async (event) => {
       navigate("home");
     }
 
+    else if (form.id === "edit-post-form") {
+      event.preventDefault();
+      const content = document.getElementById("edit-post-content").value.trim();
+      const visibility = document.getElementById("edit-post-visibility").value;
+      const isShared = form.dataset.shared === "1";
+      if (!content && !isShared) {
+        toast("Your post can't be empty. Write something, or delete the post instead.", true);
+        return;
+      }
+      if (form.dataset.saving === "1") return;
+      form.dataset.saving = "1";
+      setBusy(true);
+      const { error } = await db.from("posts")
+        .update({ content, visibility })
+        .eq("id", form.dataset.post);
+      if (error) throw error;
+      closeModal();
+      toast("Post updated.");
+      navigate(currentView, currentParams);
+    }
+
     else if (form.id === "search-form") {
       event.preventDefault();
       const q = document.getElementById("search-input").value.trim();
@@ -1974,6 +2046,7 @@ document.addEventListener("submit", async (event) => {
   } catch (error) {
     console.error(error);
     setBusy(false);
+    if (form.id === "edit-post-form") delete form.dataset.saving;
     if (form.id === "login-form") {
       renderAuth("login", friendlyError(error));
     } else if (form.id === "signup-form") {

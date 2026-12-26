@@ -13,7 +13,8 @@
   <!-- Glass of cha -->
   <path d="M38 56 H86 L80 102 a6 6 0 0 1 -6 5 H50 a6 6 0 0 1 -6 -5 Z" fill="#ffffff" stroke="#0e7a4f" stroke-width="4" stroke-linejoin="round"/>
   <path d="M41 66 H83 L79 98 a4 4 0 0 1 -4 3 H49 a4 4 0 0 1 -4 -3 Z" fill="#c96a1e"/>
-  <text x="62" y="93" text-anchor="middle" font-family="system-ui, sans-serif" font-size="26" font-weight="700" fill="#ffffff">ম</text>
+  <!-- ম as a vector outline: renders correctly even where no Bengali font exists -->
+  <path transform="translate(49.1 92.9) scale(0.04 -0.04)" fill="#ffffff" d="M655 622V512H559V0H427V100Q376 166 330.5 203.0Q285 240 233 240Q210 240 193.0 228.0Q176 216 176 192Q176 166 195.5 151.5Q215 137 249 125L211 10Q121 36 80.5 87.5Q40 139 40 196Q40 244 60.5 276.0Q81 308 114.5 326.0Q148 344 187 348Q181 384 164.5 405.5Q148 427 114.0 438.5Q80 450 22 456L36 512H-10V622ZM427 512H216Q271 487 295.5 442.0Q320 397 321 329Q378 305 427 250Q427 264 427.0 278.0Q427 292 427 306Z"/>
   <!-- Saucer -->
   <ellipse cx="62" cy="111" rx="30" ry="5" fill="#0e7a4f"/>
 </svg>
