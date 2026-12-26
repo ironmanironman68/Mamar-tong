@@ -1154,11 +1154,11 @@ async function searchInboxPeople(query, seq) {
 }
 
 async function renderInbox() {
-  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.", inboxActionsHtml())}${loadingHtml("Loading your chats…")}`;
+  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}${loadingHtml("Loading your chats…")}`;
   const conversations = await loadConversations();
   if (currentView !== "inbox") return;
   currentConversations = conversations;
-  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.", inboxActionsHtml())}
+  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}
     <div class="inbox-layout">
       ${inboxPanelHtml(conversations)}
       <section class="card inbox-placeholder" aria-hidden="true">
@@ -1340,7 +1340,7 @@ async function loadChatMessages(conversationId, isGroup, options = {}) {
 async function renderChat(params = {}) {
   const conversationId = params.id;
   chatRenderSignature = "";
-  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.", inboxActionsHtml())}${loadingHtml("Opening chat…")}`;
+  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}${loadingHtml("Opening chat…")}`;
 
   const [conversationResult, conversations] = await Promise.all([
     db.from("conversations").select("*").eq("id", conversationId).maybeSingle(),
@@ -1372,7 +1372,7 @@ async function renderChat(params = {}) {
   currentConversations = conversations;
   currentChatIsGroup = conversation.is_group;
   document.title = `${title} · Inbox · Mamar Tong`;
-  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.", inboxActionsHtml())}
+  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}
     <div class="inbox-layout chat-layout">
       ${inboxPanelHtml(conversations, conversation.id)}
       <section class="card chat-card" aria-label="Chat with ${esc(title)}">
@@ -2060,6 +2060,8 @@ async function navigate(viewName, params = {}, options = {}) {
   }
   document.body.dataset.page = viewName;
   viewEl.dataset.page = viewName;
+  const bottomNav = document.querySelector(".bottom-nav");
+  if (bottomNav) bottomNav.hidden = viewName !== "home";
   document.title = `${PAGE_TITLES[viewName] || "Mamar Tong"} · Mamar Tong`;
   document.querySelectorAll("[data-nav]").forEach((el) => {
     const target = el.dataset.nav;
@@ -2801,11 +2803,6 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-document.getElementById("header-search").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const q = document.getElementById("header-search-input").value.trim();
-  navigate("search", { q });
-});
 
 /* Log in with a username. Supabase Auth only accepts email + password, and
    looking up a username's email in the browser would leak everyone's email
