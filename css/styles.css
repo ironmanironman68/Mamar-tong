@@ -3036,3 +3036,14 @@ html { scrollbar-gutter: stable; }
   .admin-tab .icon { width: 16px; height: 16px; }
   .admin-tab-count { padding: 0 6px; font-size: 0.72rem; }
 }
+
+@media (max-width: 640px) {
+  .admin-tabs {
+    display: grid; grid-template-columns: 1fr 1fr;
+    border-radius: 24px;
+  }
+  .admin-tab { padding: 10px 8px; font-size: 0.95rem; }
+  .admin-tab > span:not(.admin-tab-count):not(.admin-tab-badge) {
+    overflow: visible; text-overflow: clip;
+  }
+}

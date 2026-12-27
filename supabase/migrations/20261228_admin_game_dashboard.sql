@@ -48,22 +48,22 @@ begin
     ), '[]'::jsonb),
     'scores_by_day', coalesce((
       select jsonb_agg(jsonb_build_object(
-               'date', to_char(day, 'YYYY-MM-DD'),
+               'date', to_char(d.day, 'YYYY-MM-DD'),
                'count', coalesce(c.count, 0))
-             order by day)
+             order by d.day)
         from generate_series(
                date_trunc('day', now()) - interval '13 days',
                date_trunc('day', now()),
-               interval '1 day') as day
+               interval '1 day') as d(day)
         left join (
           select date_trunc('day', created_at) as day, count(*) as count
             from public.game_scores
            where created_at >= date_trunc('day', now()) - interval '13 days'
            group by 1
-        ) c on c.day = day
+        ) c on c.day = d.day
     ), '[]'::jsonb),
     'top_scores', coalesce((
-      select jsonb_agg(row_to_json(t) order by t.score desc, t.created_at asc)
+      select jsonb_agg(to_jsonb(t) order by t.score desc, t.created_at asc)
         from (
           select id, player_name, score, difficulty, caught, best_combo,
                  level, created_at
@@ -73,7 +73,7 @@ begin
         ) t
     ), '[]'::jsonb),
     'recent_scores', coalesce((
-      select jsonb_agg(row_to_json(t) order by t.created_at desc)
+      select jsonb_agg(to_jsonb(t) order by t.created_at desc)
         from (
           select id, player_name, score, difficulty, caught, best_combo,
                  level, created_at
