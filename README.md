@@ -467,3 +467,17 @@ storage rules, and refreshes the admin functions. Fresh installs get
 everything from `supabase/schema.sql` automatically. Until the migration
 is run, Edit profile still saves name/bio/colors and the picture/cover
 options politely say they are not set up yet.
+
+## Smooth loading
+
+Home, Inbox, Notifications and Friends paint instantly from a
+stale-while-revalidate cache (memory + `sessionStorage`, per user;
+signed media URLs are stripped before caching and re-signed on paint),
+then fresh data swaps in only if it changed. First visits show skeleton
+placeholders shaped like the real feed/inbox rows instead of a spinner,
+media boxes reserve their aspect ratio before images load, realtime
+inbox/notification updates refresh in place (no full-page flash), badge
+refreshes are coalesced/throttled, and page changes get a subtle fade
+that respects `prefers-reduced-motion`. Notifications has a single
+"Mark all as read" button (top of the list, shown only when there is
+something unread).

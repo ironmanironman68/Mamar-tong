@@ -61,6 +61,12 @@ let currentReactionRows = [];  // reactors modal cache
 let currentReactionProfiles = new Map();
 let currentReactionPostId = "";
 const deliveredMarkedAt = new Map();
+let renderToken = 0;          // increments per navigation; stale renders bail
+let hasPaintedView = false;   // first paint gets no enter animation
+const viewHtmlCache = new Map(); // route key -> last painted HTML (SWR)
+let badgeRefreshInFlight = null;
+let badgeRefreshQueued = false;
+let lastBadgeRefreshAt = 0;
 let passwordRecovery = false;
 const profileCache = new Map();
 
@@ -640,6 +646,107 @@ function loadingHtml(text = "Loading…") {
     <span class="spinner" aria-hidden="true"></span>
     <span>${esc(text)}</span>
   </div>`;
+}
+
+/* Skeleton placeholders shaped like the real content, so the page
+   height barely moves when data lands (no spinner-then-jump). */
+function skeletonRowsHtml(count = 4) {
+  return `<div class="skeleton-list" aria-hidden="true">${Array.from({ length: count }, () => `
+    <div class="skeleton-row"><span class="skeleton skeleton-avatar"></span>
+      <span class="skeleton-lines"><span class="skeleton skeleton-line wide"></span>
+      <span class="skeleton skeleton-line narrow"></span></span></div>`).join("")}</div>`;
+}
+function feedSkeletonHtml() {
+  return `<div role="status" aria-label="Loading your feed">${Array.from({ length: 3 }, () => `
+    <section class="card skeleton-post" aria-hidden="true">
+      <div class="skeleton-row"><span class="skeleton skeleton-avatar"></span>
+        <span class="skeleton-lines"><span class="skeleton skeleton-line medium"></span>
+        <span class="skeleton skeleton-line narrow"></span></span></div>
+      <span class="skeleton skeleton-line wide"></span>
+      <span class="skeleton skeleton-line wide"></span>
+      <span class="skeleton skeleton-media"></span>
+    </section>`).join("")}</div>`;
+}
+function inboxSkeletonHtml() {
+  return `<div class="inbox-layout"><section class="card inbox-list inbox-panel" aria-label="Conversations">
+    <div class="inbox-panel-head">
+      <div class="inbox-search search-field">${icon("search", "icon icon-sm search-field-icon")}
+        <input id="inbox-search" type="search" autocomplete="off" placeholder="Search chats or people…" enterkeyhint="search" disabled>
+      </div>
+      <div class="inbox-panel-actions">${inboxActionsHtml()}</div>
+      <h2 class="inbox-section-title">Messages</h2>
+    </div>
+    <div role="status" aria-label="Loading your chats">${skeletonRowsHtml(6)}</div>
+  </section>
+  <section class="card inbox-placeholder" aria-hidden="true"><div class="empty-state">
+    <img class="empty-logo" src="assets/logo.svg" alt="">
+    <h2>Your adda, in your pocket</h2>
+    <p>Pick a conversation, search for a friend above, or start a new private or group chat. Cha gorom, adda hok chorom.</p>
+  </div></section></div>`;
+}
+function notificationsSkeletonHtml() {
+  return `<section class="card" role="status" aria-label="Loading notifications">${skeletonRowsHtml(5)}</section>`;
+}
+function peopleSkeletonHtml() {
+  return `<section class="card" role="status" aria-label="Loading people">${skeletonRowsHtml(5)}</section>`;
+}
+
+/* Stale-while-revalidate view cache: revisiting Home / Inbox /
+   Notifications / Friends paints the last HTML instantly, then fresh
+   data swaps in only if it actually changed. Also kept in
+   sessionStorage (per user) so a reload paints before the network.
+   Signed media URLs are stripped before caching so hydration always
+   re-signs them; presence is repainted after every paint. */
+const VIEW_CACHE_PREFIX = "mamar-tong-view:";
+function cleanHtmlForCache(html) {
+  try {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    doc.querySelectorAll("[data-media-path]").forEach((el) => {
+      el.removeAttribute("src");
+      el.removeAttribute("data-media-loaded");
+      el.classList.remove("media-unavailable");
+    });
+    doc.querySelectorAll(".presence-dot").forEach((el) => { el.hidden = true; });
+    return doc.body.innerHTML;
+  } catch (e) { return html; }
+}
+function rememberViewHtml(key, html) {
+  if (!currentUser || !html) return;
+  const clean = cleanHtmlForCache(html);
+  viewHtmlCache.set(key, clean);
+  try {
+    sessionStorage.setItem(`${VIEW_CACHE_PREFIX}${currentUser.id}:${key}`, clean);
+  } catch (e) { /* quota / private mode: memory cache still works */ }
+}
+function cachedViewHtml(key) {
+  if (viewHtmlCache.has(key)) return viewHtmlCache.get(key);
+  if (!currentUser) return "";
+  try {
+    const html = sessionStorage.getItem(`${VIEW_CACHE_PREFIX}${currentUser.id}:${key}`) || "";
+    if (html) viewHtmlCache.set(key, html);
+    return html;
+  } catch (e) { return ""; }
+}
+function invalidateViewCache(key) {
+  viewHtmlCache.delete(key);
+  if (!currentUser) return;
+  try { sessionStorage.removeItem(`${VIEW_CACHE_PREFIX}${currentUser.id}:${key}`); }
+  catch (e) { /* ignore */ }
+}
+function clearViewCache() {
+  viewHtmlCache.clear();
+  try {
+    Object.keys(sessionStorage)
+      .filter((k) => k.startsWith(VIEW_CACHE_PREFIX))
+      .forEach((k) => sessionStorage.removeItem(k));
+  } catch (e) { /* ignore */ }
+}
+/* Swap view HTML only when it changed — identical re-renders (realtime,
+   polling, presence) must not touch the DOM at all. */
+function paintViewHtml(html) {
+  if (viewEl.innerHTML === html) return false;
+  viewEl.innerHTML = html;
+  return true;
 }
 
 function emptyHtml(iconName, text, title = "") {
@@ -1732,23 +1839,35 @@ function composerHtml() {
 /* ---------------- Views: Home, Friends, Search ---------------- */
 
 async function renderHome() {
-  viewEl.innerHTML = `${pageHeadHtml("Home", "Cha gorom, adda hok chorom — see what your people are sharing.")}
-    ${composerHtml()}<div id="feed">${loadingHtml("Loading your feed…")}</div>`;
+  const token = renderToken;
+  const cached = cachedViewHtml("home");
+  // Instant paint: last feed (or skeletons), composer always fresh.
+  paintViewHtml(cached || `${pageHeadHtml("Home", "Cha gorom, adda hok chorom — see what your people are sharing.")}
+    ${composerHtml()}<div id="feed">${feedSkeletonHtml()}</div>`);
   const { data, error } = await db
     .from("posts").select("*").order("created_at", { ascending: false }).limit(50);
   if (error) throw error;
+  if (token !== renderToken || currentView !== "home") return;
+  const feedHtml = await postsListHtml(
+    data || [],
+    "Write the first one above, then invite your friends to Mamar Tong.",
+    "No posts yet"
+  );
+  if (token !== renderToken || currentView !== "home") return;
   const feed = document.getElementById("feed");
-  if (feed && currentView === "home") {
-    feed.innerHTML = await postsListHtml(
-      data || [],
-      "Write the first one above, then invite your friends to Mamar Tong.",
-      "No posts yet"
-    );
+  if (!feed) return;
+  // Swap only the feed, and only if it changed: composer text, scroll
+  // position and already-loaded media stay exactly where they were.
+  if (cleanHtmlForCache(feed.innerHTML) !== cleanHtmlForCache(feedHtml)) {
+    feed.innerHTML = feedHtml;
   }
+  rememberViewHtml("home", viewEl.innerHTML);
 }
 
 async function renderFriends() {
-  viewEl.innerHTML = `${pageHeadHtml("Friends", "Your people on Mamar Tong.", `<a class="btn btn-small btn-primary" href="#/search" data-nav="search">${icon("search", "icon icon-sm")} Search people</a>`)}${loadingHtml("Loading people…")}`;
+  const token = renderToken;
+  paintViewHtml(cachedViewHtml("friends") ||
+    `${pageHeadHtml("Friends", "Your people on Mamar Tong.", `<a class="btn btn-small btn-primary" href="#/search" data-nav="search">${icon("search", "icon icon-sm")} Search people</a>`)}${peopleSkeletonHtml()}`);
   const friendships = await loadFriendships();
   const { data: people, error } = await db
     .from("profiles").select(PROFILE_COLUMNS).neq("id", currentUser.id)
@@ -1771,8 +1890,8 @@ async function renderFriends() {
                     : `<p class="post-meta">${esc(emptyText)}</p>`}
     </section>`;
 
-  if (currentView !== "friends") return;
-  viewEl.innerHTML = `${pageHeadHtml("Friends", "Your people on Mamar Tong.", `<a class="btn btn-small btn-primary" href="#/search" data-nav="search">${icon("search", "icon icon-sm")} Search people</a>`)}
+  if (token !== renderToken || currentView !== "friends") return;
+  const html = `${pageHeadHtml("Friends", "Your people on Mamar Tong.", `<a class="btn btn-small btn-primary" href="#/search" data-nav="search">${icon("search", "icon icon-sm")} Search people</a>`)}
     ${incoming.length ? section("Friend requests", incoming, "") : ""}
     ${section(`Your friends (${friends.length})`, friends,
       "No friends yet. Send a request below, or search for people.")}
@@ -1780,6 +1899,8 @@ async function renderFriends() {
     ${section("People on Mamar Tong", suggestions,
       "No new people to suggest right now. Share the website link so friends can join.")}
   `;
+  if (cleanHtmlForCache(viewEl.innerHTML) !== cleanHtmlForCache(html)) paintViewHtml(html);
+  rememberViewHtml("friends", viewEl.innerHTML);
 }
 
 async function renderSearch(params = {}) {
@@ -1872,25 +1993,26 @@ function notificationText(notification, actor) {
 }
 
 async function renderNotifications() {
-  viewEl.innerHTML = `${pageHeadHtml("Notifications", "Friend requests, comments, reactions and messages.")}${loadingHtml("Loading notifications…")}`;
+  const token = renderToken;
+  paintViewHtml(cachedViewHtml("notifications") ||
+    `${pageHeadHtml("Notifications", "Friend requests, comments, reactions and messages.")}${notificationsSkeletonHtml()}`);
   const { data, error } = await db
     .from("notifications").select("*")
     .order("created_at", { ascending: false }).limit(50);
   if (error) throw error;
   const actors = await fetchProfiles((data || []).map((n) => n.actor_id));
-  if (currentView !== "notifications") return;
+  if (token !== renderToken || currentView !== "notifications") return;
 
+  let html;
   if (!(data || []).length) {
-    viewEl.innerHTML = `${pageHeadHtml("Notifications", "Friend requests, comments, reactions and messages.")}${emptyHtml("bell", "Nothing yet. Friend requests, comments, reactions and messages will show up here.")}`;
-    return;
-  }
-
-  viewEl.innerHTML = `${pageHeadHtml("Notifications", "Friend requests, comments, reactions and messages.", `<button type="button" class="btn btn-small" data-action="mark-all-notifications">${icon("check", "icon icon-sm")} Mark all as read</button>`)}
+    html = `${pageHeadHtml("Notifications", "Friend requests, comments, reactions and messages.")}${emptyHtml("bell", "Nothing yet. Friend requests, comments, reactions and messages will show up here.")}`;
+  } else {
+    const hasUnread = data.some((n) => !n.is_read);
+    html = `${pageHeadHtml("Notifications", "Friend requests, comments, reactions and messages.")}
     <section class="card">
-      <div class="composer-row" style="margin:0 0 8px">
-        <span class="spacer"></span>
+      ${hasUnread ? `<div class="notifications-actions">
         <button type="button" class="btn btn-small" data-action="mark-all-notifications">${icon("check", "icon icon-sm")} Mark all as read</button>
-      </div>
+      </div>` : ""}
       ${data.map((n) => {
         const actor = actors.get(n.actor_id);
         return `<div class="notification-row ${n.is_read ? "" : "unread"}">
@@ -1907,6 +2029,9 @@ async function renderNotifications() {
         </div>`;
       }).join("")}
     </section>`;
+  }
+  if (cleanHtmlForCache(viewEl.innerHTML) !== cleanHtmlForCache(html)) paintViewHtml(html);
+  rememberViewHtml("notifications", viewEl.innerHTML);
 }
 
 async function renderSinglePost(postId) {
@@ -1922,7 +2047,7 @@ async function renderSinglePost(postId) {
 /* ---------------- Views: Profile ---------------- */
 
 async function renderProfile(params = {}) {
-  viewEl.innerHTML = loadingHtml("Loading profile…");
+  paintViewHtml(`${pageHeadHtml("Profile", "")}<section class="card" role="status" aria-label="Loading profile">${skeletonRowsHtml(3)}<span class="skeleton skeleton-media"></span></section>`);
   let profile = null;
   const key = params.username || params.id || "";
   if (!key) {
@@ -2589,12 +2714,8 @@ async function searchInboxPeople(query, seq) {
   queuePresenceRefresh();
 }
 
-async function renderInbox() {
-  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}${loadingHtml("Loading your chats…")}`;
-  const conversations = await loadConversations();
-  if (currentView !== "inbox") return;
-  currentConversations = conversations;
-  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}
+function inboxPageHtml(conversations) {
+  return `${pageHeadHtml("Inbox", "Private chats and group adda.")}
     <div class="inbox-layout">
       ${inboxPanelHtml(conversations)}
       <section class="card inbox-placeholder" aria-hidden="true">
@@ -2605,6 +2726,40 @@ async function renderInbox() {
         </div>
       </section>
     </div>`;
+}
+
+async function renderInbox() {
+  const token = renderToken;
+  // Instant paint from cache; fresh list swaps in quietly below.
+  paintViewHtml(cachedViewHtml("inbox") ||
+    `${pageHeadHtml("Inbox", "Private chats and group adda.")}${inboxSkeletonHtml()}`);
+  const conversations = await loadConversations();
+  if (token !== renderToken || currentView !== "inbox") return;
+  currentConversations = conversations;
+  const search = document.getElementById("inbox-search");
+  const query = search ? search.value.trim() : "";
+  if (query) {
+    // User is searching: update only the rows, keep input + focus.
+    const list = document.getElementById("inbox-conversation-list");
+    if (list) list.innerHTML = conversationRowsHtml(filterConversations(conversations, query));
+  } else {
+    const html = inboxPageHtml(conversations);
+    if (cleanHtmlForCache(viewEl.innerHTML) !== cleanHtmlForCache(html)) paintViewHtml(html);
+  }
+  rememberViewHtml("inbox", inboxPageHtml(conversations));
+  queuePresenceRefresh();
+}
+
+/* Realtime inbox refresh: update the list in place instead of a full
+   navigate() (which used to flash the loading screen on every message). */
+let inboxRefreshInFlight = null;
+function refreshInboxInPlace() {
+  if (currentView !== "inbox") return Promise.resolve();
+  if (inboxRefreshInFlight) return inboxRefreshInFlight;
+  inboxRefreshInFlight = renderInbox()
+    .catch(() => {})
+    .finally(() => { inboxRefreshInFlight = null; });
+  return inboxRefreshInFlight;
 }
 
 async function peoplePickerList(excludeIds = []) {
@@ -3246,13 +3401,36 @@ async function refreshOpenChat() {
 }
 
 async function renderChat(params = {}) {
+  const token = renderToken;
   const conversationId = params.id;
   chatRenderSignature = "";
   replyingTo = null;
   stopVoiceRecording({ discard: true });
   if (chatMedia) setChatMedia(null);
   closeMessageReactionPicker();
-  viewEl.innerHTML = `${pageHeadHtml("Inbox", "Private chats and group adda.")}${loadingHtml("Opening chat…")}`;
+  // Re-opening / refreshing the same chat: keep the painted shell and
+  // messages on screen while fresh data loads underneath (no flash).
+  const existingForm = document.getElementById("chat-form");
+  const sameChatPainted = existingForm &&
+    existingForm.dataset.conversation === conversationId &&
+    document.getElementById("chat-messages");
+  const preservedMessagesHtml = sameChatPainted
+    ? document.getElementById("chat-messages").innerHTML : "";
+  const preservedScrollTop = sameChatPainted
+    ? document.getElementById("chat-messages").scrollTop : 0;
+  if (!sameChatPainted) {
+    paintViewHtml(`${pageHeadHtml("Inbox", "Private chats and group adda.")}
+    <div class="inbox-layout chat-layout">
+      ${currentConversations.length
+        ? inboxPanelHtml(currentConversations, conversationId)
+        : `<section class="card inbox-list inbox-panel" aria-label="Conversations">
+             <div role="status" aria-label="Loading your chats">${skeletonRowsHtml(6)}</div>
+           </section>`}
+      <section class="card chat-card" aria-label="Chat">
+        <div class="chat-messages" role="status" aria-label="Opening chat">${skeletonRowsHtml(5)}</div>
+      </section>
+    </div>`);
+  }
 
   const [conversationResult, conversations] = await Promise.all([
     db.from("conversations").select("*").eq("id", conversationId).maybeSingle(),
@@ -3285,7 +3463,7 @@ async function renderChat(params = {}) {
   const memberNames = members.map((m) =>
     chatDisplayName(m.id, profiles, currentChatMembers));
 
-  if (currentView !== "chat") return;
+  if (token !== renderToken || currentView !== "chat") return;
   currentConversations = conversations;
   currentChatIsGroup = conversation.is_group;
   document.title = `${title} · Inbox · Mamar Tong`;
@@ -3325,7 +3503,7 @@ async function renderChat(params = {}) {
               title="${conversation.is_group ? "Leave group" : "Leave chat"}">${icon("logout")}</button>
           </div>
         </div>
-        <div class="chat-messages" id="chat-messages">${loadingHtml("Loading messages…")}</div>
+        <div class="chat-messages" id="chat-messages">${preservedMessagesHtml || skeletonRowsHtml(5)}</div>
         <div class="reply-preview" id="reply-preview" hidden></div>
         <div class="chat-media-preview" id="chat-media-preview" hidden></div>
         <div class="voice-record-bar" id="voice-record-bar" hidden></div>
@@ -3348,6 +3526,10 @@ async function renderChat(params = {}) {
     </div>`;
 
   initAutoGrow(viewEl);
+  if (preservedMessagesHtml) {
+    const box = document.getElementById("chat-messages");
+    if (box) box.scrollTop = preservedScrollTop;
+  }
   const input = document.getElementById("chat-input");
   if (input && window.matchMedia("(min-width: 821px)").matches) input.focus();
   await loadChatMessages(conversation.id, conversation.is_group, { force: true, scrollToLatest: true });
@@ -4168,6 +4350,7 @@ async function navigate(viewName, params = {}, options = {}) {
   }
   const path = options.path || routePathFor(viewName, params);
   const sameRoute = path === currentRoutePath && currentView === viewName;
+  renderToken += 1;
   currentView = viewName;
   currentParams = params;
   currentRoutePath = path;
@@ -4199,8 +4382,16 @@ async function navigate(viewName, params = {}, options = {}) {
     else history.pushState(null, "", path);
   }
   if (!sameRoute && viewName !== "chat") window.scrollTo(0, 0);
+  // Subtle enter transition on real page changes only — never on the
+  // first paint and never on same-page refreshes (those swap in place).
+  if (hasPaintedView && !sameRoute) {
+    viewEl.classList.remove("view-enter");
+    void viewEl.offsetWidth; // restart the animation
+    viewEl.classList.add("view-enter");
+  }
   try {
     await RENDERERS[viewName](params);
+    hasPaintedView = true;
     initAutoGrow(viewEl);
     queuePresenceRefresh();
   } catch (error) {
@@ -4243,21 +4434,36 @@ function setBadge(kind, count) {
   }
 }
 
-async function refreshBadges() {
+async function refreshBadges(force = false) {
   if (!db || !currentUser || !currentProfile) return;
-  try {
-    const { count } = await db
-      .from("notifications")
-      .select("id", { count: "exact", head: true })
-      .eq("is_read", false);
-    setBadge("notifications", count || 0);
+  if (badgeRefreshInFlight) { badgeRefreshQueued = true; return badgeRefreshInFlight; }
+  if (!force && Date.now() - lastBadgeRefreshAt < 8000) return;
+  lastBadgeRefreshAt = Date.now();
+  badgeRefreshInFlight = (async () => {
+    try {
+      const { count } = await db
+        .from("notifications")
+        .select("id", { count: "exact", head: true })
+        .eq("is_read", false);
+      setBadge("notifications", count || 0);
 
-    const conversations = await loadConversations();
-    const unread = conversations.reduce((sum, c) => sum + c.unread, 0);
-setBadge("inbox", unread);
-  } catch (error) {
-    console.warn("Badge refresh failed", error);
-  }
+      const conversations = await loadConversations();
+      if (currentView === "inbox" || currentView === "chat") {
+        currentConversations = conversations;
+      }
+      const unread = conversations.reduce((sum, c) => sum + c.unread, 0);
+      setBadge("inbox", unread);
+    } catch (error) {
+      console.warn("Badge refresh failed", error);
+    } finally {
+      badgeRefreshInFlight = null;
+      if (badgeRefreshQueued) {
+        badgeRefreshQueued = false;
+        refreshBadges(true);
+      }
+    }
+  })();
+  return badgeRefreshInFlight;
 }
 
 function subscribeRealtime() {
@@ -4276,7 +4482,7 @@ function subscribeRealtime() {
           db.rpc("mark_conversation_read", { conv_id: currentParams.id })
             .then(() => refreshBadges());
         } else if (currentView === "inbox") {
-          navigate("inbox");
+          refreshInboxInPlace();
         }
       })
     .on("postgres_changes",
@@ -4290,7 +4496,7 @@ function subscribeRealtime() {
           loadChatMessages(currentParams.id, currentChatIsGroup,
             { force: true }).catch(() => {});
         } else if (currentView === "inbox") {
-          navigate("inbox");
+          refreshInboxInPlace();
         }
       })
     .on("postgres_changes",
@@ -4313,14 +4519,14 @@ function subscribeRealtime() {
           loadChatMessages(currentParams.id, currentChatIsGroup,
             { force: true }).catch(() => {});
         } else if (currentView === "inbox") {
-          navigate("inbox");
+          refreshInboxInPlace();
         }
       })
     .on("postgres_changes",
       { event: "INSERT", schema: "public", table: "notifications" },
       () => {
         refreshBadges();
-        if (currentView === "notifications") navigate("notifications");
+        if (currentView === "notifications") renderNotifications().catch(() => {});
       })
     .on("postgres_changes",
       { event: "INSERT", schema: "public", table: "posts" },
@@ -4337,6 +4543,9 @@ function subscribeRealtime() {
 async function handleSession(session) {
   if (!session || !session.user) {
     stopPresence();
+    clearViewCache();
+    currentConversations = [];
+    hasPaintedView = false;
     currentUser = null;
     currentProfile = null;
     document.title = "Mamar Tong — Our own Adda place";
@@ -4351,6 +4560,7 @@ async function handleSession(session) {
   }
 
   const isNewUser = !currentUser || currentUser.id !== session.user.id;
+  if (isNewUser && currentUser) clearViewCache();
   currentUser = session.user;
 
   if (passwordRecovery) {
@@ -5105,6 +5315,8 @@ document.addEventListener("click", async (event) => {
       case "mark-all-notifications": {
         const { error } = await db.rpc("mark_all_notifications_read");
         if (error) throw error;
+        invalidateViewCache("notifications");
+        refreshBadges(true);
         navigate("notifications");
         break;
       }

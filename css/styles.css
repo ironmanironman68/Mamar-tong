@@ -2554,10 +2554,12 @@ html[data-theme="dark"] .admin-filter-chip { background: var(--card); }
 .post-media-photo {
   display: block; width: 100%; padding: 0; border: none; cursor: zoom-in;
   background: var(--green-tint); border-radius: 14px; overflow: hidden;
+  /* Reserve the box before the signed URL lands: no layout jump. */
+  aspect-ratio: 4 / 3; max-height: 560px;
 }
 .post-media-photo img,
 .post-media-video {
-  display: block; width: 100%; max-height: 560px;
+  display: block; width: 100%; height: 100%; max-height: 560px;
   object-fit: cover; border-radius: 14px; background: #101613;
 }
 .post-media-video { aspect-ratio: 16 / 9; }
@@ -2585,7 +2587,8 @@ img.media-unavailable, video.media-unavailable, audio.media-unavailable {
 }
 .message-media-photo {
   display: block; padding: 0; border: none; cursor: zoom-in;
-  background: transparent; border-radius: 14px; overflow: hidden;
+  background: #101613; border-radius: 14px; overflow: hidden;
+  width: min(320px, 68vw); aspect-ratio: 4 / 3; max-height: 380px;
 }
 /* Reaction pill stays readable where it overlaps a photo/video corner. */
 .message-bubble-wrap:has(.message-bubble.has-media) .message-reaction-pill {
@@ -2594,9 +2597,10 @@ img.media-unavailable, video.media-unavailable, audio.media-unavailable {
 }
 .message-media-photo img,
 .message-media-video {
-  display: block; width: min(320px, 68vw); max-height: 380px;
+  display: block; width: min(320px, 68vw); height: 100%; max-height: 380px;
   object-fit: cover; border-radius: 14px; background: #101613;
 }
+.message-media-photo img { width: 100%; }
 .message-media-video { aspect-ratio: 16 / 10; }
 .message-media .media-upload-progress { margin: 6px 2px 2px; }
 .message.failed-message .message-bubble { opacity: 0.75; }
@@ -2852,4 +2856,71 @@ html[data-theme="dark"] .post-media-photo { background: var(--green-tint); }
 }
 @media (prefers-reduced-motion: reduce) {
   .react-picker, .react-choice { transition: none; }
+}
+
+/* ---------- Smooth loading: skeletons, transitions, stable layout ---------- */
+
+:root {
+  --skeleton: #e7e0cf;
+  --skeleton-shine: #f4eedd;
+}
+html[data-theme="dark"] {
+  --skeleton: #232c26;
+  --skeleton-shine: #2e3a31;
+}
+html { scrollbar-gutter: stable; }
+.view { min-height: calc(100dvh - var(--topbar-h) - 70px); }
+
+@keyframes view-enter {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
+.view-enter { animation: view-enter 0.18s ease-out; }
+
+.skeleton {
+  display: block; border-radius: 8px;
+  background: linear-gradient(100deg, var(--skeleton) 40%, var(--skeleton-shine) 50%, var(--skeleton) 60%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.3s ease-in-out infinite;
+}
+@keyframes skeleton-shimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -80% 0; }
+}
+.skeleton-list { display: flex; flex-direction: column; }
+.skeleton-row {
+  display: flex; align-items: center; gap: 12px;
+  min-height: 72px; padding: 10px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.skeleton-row:last-child { border-bottom: none; }
+.skeleton-avatar { width: 52px; height: 52px; border-radius: 50%; flex: 0 0 auto; }
+.skeleton-lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.skeleton-line { height: 13px; }
+.skeleton-line.wide { width: 92%; }
+.skeleton-line.medium { width: 55%; }
+.skeleton-line.narrow { width: 34%; }
+.skeleton-media { height: 180px; border-radius: 14px; margin-top: 12px; }
+.skeleton-post .skeleton-row { border-bottom: none; min-height: 64px; padding: 0 0 6px; }
+.skeleton-post > .skeleton-line { margin-top: 8px; }
+
+.notifications-actions {
+  display: flex; justify-content: flex-end; margin: 0 0 8px;
+}
+.notification-row { min-height: 74px; }
+.conversation-row { min-height: 76px; }
+.person-row { min-height: 68px; }
+
+/* Images fade in over their reserved box / initials instead of popping. */
+.avatar-photo-img, .avatar-preset-img, .cover-photo-img,
+.post-media-photo img, .message-media-photo img {
+  animation: media-fade-in 0.25s ease-out;
+}
+@keyframes media-fade-in { from { opacity: 0; } to { opacity: 1; } }
+.brand-logo, .empty-logo, .info-logo { aspect-ratio: 1; object-fit: contain; }
+
+@media (prefers-reduced-motion: reduce) {
+  .view-enter, .skeleton,
+  .avatar-photo-img, .avatar-preset-img, .cover-photo-img,
+  .post-media-photo img, .message-media-photo img { animation: none; }
 }
