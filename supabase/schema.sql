@@ -3365,7 +3365,7 @@ begin
   if p_difficulty not in ('easy', 'normal', 'hard') then
     raise exception 'Unknown difficulty.';
   end if;
-  if p_score is null or p_score <= 0 or p_score > 100000 or p_score % 5 <> 0 then
+  if p_score is null or p_score <= 0 or p_score > 100000 then
     raise exception 'That score does not look right.';
   end if;
   if p_caught is null or p_caught <= 0 or p_caught > 100000
@@ -3381,11 +3381,12 @@ begin
   if abs(p_level - (1 + p_score / 150)) > 1 then
     raise exception 'That level does not match the score.';
   end if;
-  -- A real game takes time: at most ~35 points/second sustained, and
+  -- A real game takes time: cap sustained scoring generously (high
+  -- levels spawn fast and x5 combos stack), and
   -- catches cannot arrive faster than items can fall.
   if p_duration_ms is null or p_duration_ms < 5000 or p_duration_ms > 7200000
-     or p_score > (p_duration_ms / 1000.0) * 35 + 100
-     or p_caught > (p_duration_ms / 1000.0) * 4 + 10 then
+     or p_score > (p_duration_ms / 1000.0) * 80 + 200
+     or p_caught > (p_duration_ms / 1000.0) * 6 + 15 then
     raise exception 'That game was too fast for that score.';
   end if;
 
