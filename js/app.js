@@ -83,7 +83,11 @@ const REACTIONS = [
   ["like", "👍", "Like"],
   ["love", "❤️", "Love"],
   ["haha", "😆", "Haha"],
+  ["wow", "😮", "Wow"],
+  ["sad", "😢", "Sad"],
+  ["angry", "😡", "Angry"],
 ];
+const reactionMeta = (key) => REACTIONS.find(([k]) => k === key) || REACTIONS[0];
 
 // Chat message reactions are content (like Messenger), so emoji are right
 // here even though UI icons elsewhere are SVG.
@@ -1195,6 +1199,93 @@ async function enrichPosts(posts) {
   });
 }
 
+function closePostReactionPickers(except) {
+  document.querySelectorAll(".react-wrap.open").forEach((wrap) => {
+    if (wrap === except) return;
+    wrap.classList.remove("open");
+    const btn = wrap.querySelector(".react-btn");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  });
+}
+
+function renderReactButton(btn, myReaction) {
+  const [, emoji, label] = reactionMeta(myReaction || "like");
+  btn.dataset.myReaction = myReaction || "";
+  btn.className = `btn btn-small btn-action react-btn ${myReaction ? `active reacted-${myReaction}` : ""}`;
+  btn.setAttribute("aria-pressed", String(Boolean(myReaction)));
+  btn.setAttribute("aria-label", myReaction
+    ? `You reacted ${label}. Tap to remove, long-press or hover for more reactions`
+    : "Like this post. Long-press or hover for more reactions");
+  btn.innerHTML = `${myReaction
+    ? `<span class="react-btn-emoji" aria-hidden="true">${emoji}</span>`
+    : icon("thumb", "icon icon-sm")}<span class="react-btn-label">${myReaction ? label : "Like"}</span>`;
+  const wrap = btn.closest(".react-wrap");
+  if (wrap) wrap.querySelectorAll(".react-choice").forEach((choice) => {
+    const active = choice.dataset.reaction === myReaction;
+    choice.classList.toggle("active", active);
+    choice.setAttribute("aria-checked", String(active));
+  });
+}
+
+function updateReactionSummary(card, previous, next) {
+  if (!card) return;
+  let counts = {};
+  try { counts = JSON.parse(card.dataset.reactionCounts || "{}"); } catch { counts = {}; }
+  if (previous) counts[previous] = Math.max(0, (counts[previous] || 0) - 1);
+  if (next) counts[next] = (counts[next] || 0) + 1;
+  card.dataset.reactionCounts = JSON.stringify(counts);
+  const total = REACTIONS.reduce((sum, [key]) => sum + (counts[key] || 0), 0);
+  let summary = card.querySelector(".reaction-counts");
+  if (!total) { if (summary) summary.remove(); return; }
+  const chips = REACTIONS.filter(([key]) => counts[key])
+    .sort((a, b) => (counts[b[0]] || 0) - (counts[a[0]] || 0)).slice(0, 3)
+    .map(([key, emoji, label]) => `<span class="reaction-chip reaction-${key}" title="${label}"><span class="reaction-emoji" aria-hidden="true">${emoji}</span><span>${counts[key]}</span></span>`)
+    .join("");
+  if (!summary) {
+    summary = document.createElement("button");
+    summary.type = "button";
+    summary.className = "reaction-counts";
+    summary.dataset.action = "view-reactions";
+    summary.dataset.id = card.dataset.postCard;
+    summary.title = "See who reacted";
+    card.querySelector(".post-actions").before(summary);
+  }
+  summary.setAttribute("aria-label", `See who reacted (${total})`);
+  summary.innerHTML = `${chips}<span class="reaction-total">${total} ${total === 1 ? "reaction" : "reactions"}</span>`;
+}
+
+/* Facebook-style: tap = Like/remove, picker choice = that reaction
+   (choosing your current one removes it). Optimistic, rolls back. */
+async function setPostReaction(btn, postId, next) {
+  const previous = btn.dataset.myReaction || null;
+  if (previous === next) next = null;
+  const card = btn.closest("[data-post-card]");
+  renderReactButton(btn, next);
+  updateReactionSummary(card, previous, next);
+  closePostReactionPickers();
+  try {
+    if (!next) {
+      const { error } = await db.from("reactions").delete()
+        .eq("post_id", postId).eq("user_id", currentUser.id);
+      if (error) throw error;
+    } else {
+      const { error } = await db.from("reactions").upsert(
+        { post_id: postId, user_id: currentUser.id, reaction: next },
+        { onConflict: "post_id,user_id" });
+      if (error) throw error;
+    }
+  } catch (error) {
+    renderReactButton(btn, previous);
+    updateReactionSummary(card, next, previous);
+    const msg = (error && error.message) || "";
+    if (/reactions_reaction_check|check constraint|violates check/i.test(msg)) {
+      toast("That reaction is not set up yet — the owner needs to run the post reactions update in Supabase.", true);
+    } else {
+      toast(friendlyError(error), true);
+    }
+  }
+}
+
 function postHtml(item) {
   const { post, author, shared, sharedAuthor, counts, myReaction, commentCount } = item;
   const authorName = author ? author.display_name : "Former member";
@@ -1204,7 +1295,9 @@ function postHtml(item) {
   const reactionTotal = REACTIONS.reduce((sum, [key]) => sum + (counts[key] || 0), 0);
   const reactionSummary = REACTIONS
     .filter(([key]) => counts[key])
-    .map(([key, , label]) => `<span class="reaction-chip reaction-${key}" title="${label}">${icon(REACTION_ICONS[key], "icon icon-xs")}<span>${counts[key]}</span></span>`)
+    .sort((a, b) => (counts[b[0]] || 0) - (counts[a[0]] || 0))
+    .slice(0, 3)
+    .map(([key, emoji, label]) => `<span class="reaction-chip reaction-${key}" title="${label}"><span class="reaction-emoji" aria-hidden="true">${emoji}</span><span>${counts[key]}</span></span>`)
     .join("");
 
   let sharedHtml = "";
@@ -1228,12 +1321,27 @@ function postHtml(item) {
     }
   }
 
-  const reactionButtons = REACTIONS.map(([key, , label]) => `
-    <button type="button" class="btn btn-small btn-action ${myReaction === key ? "active" : ""}"
-      data-action="react" data-id="${esc(post.id)}" data-reaction="${key}"
-      aria-pressed="${myReaction === key}">${icon(REACTION_ICONS[key], "icon icon-sm")} ${label}</button>`).join("");
+  const [, myEmoji, myLabel] = reactionMeta(myReaction || "like");
+  const reactionButton = `<span class="react-wrap">
+    <button type="button" class="btn btn-small btn-action react-btn ${myReaction ? `active reacted-${myReaction}` : ""}"
+      data-action="react" data-id="${esc(post.id)}" data-my-reaction="${esc(myReaction || "")}"
+      aria-haspopup="menu" aria-expanded="false" aria-pressed="${Boolean(myReaction)}"
+      aria-label="${myReaction ? `You reacted ${myLabel}. Tap to remove, long-press or hover for more reactions` : "Like this post. Long-press or hover for more reactions"}">
+      ${myReaction ? `<span class="react-btn-emoji" aria-hidden="true">${myEmoji}</span>` : icon("thumb", "icon icon-sm")}
+      <span class="react-btn-label">${myReaction ? myLabel : "Like"}</span>
+    </button>
+    <span class="react-picker" role="menu" aria-label="Choose a reaction">
+      ${REACTIONS.map(([key, emoji, label]) => `<button type="button" role="menuitemradio"
+        class="react-choice ${myReaction === key ? "active" : ""}" data-action="react-pick"
+        data-id="${esc(post.id)}" data-reaction="${key}" data-label="${label}"
+        aria-checked="${myReaction === key}" aria-label="${label}" title="${label}">
+        <span class="react-choice-emoji" aria-hidden="true">${emoji}</span>
+        <span class="react-choice-label">${label}</span>
+      </button>`).join("")}
+    </span>
+  </span>`;
 
-  return `<article class="card post-card" data-post-card="${esc(post.id)}">
+  return `<article class="card post-card" data-post-card="${esc(post.id)}" data-reaction-counts="${esc(JSON.stringify(counts))}">
     <div class="post-head">
       ${avatarHtml(author)}
       <div style="flex:1;min-width:0">
@@ -1252,7 +1360,7 @@ function postHtml(item) {
         data-id="${esc(post.id)}" aria-label="See who reacted (${reactionTotal})"
         title="See who reacted">${reactionSummary}<span class="reaction-total">${reactionTotal} ${reactionTotal === 1 ? "reaction" : "reactions"}</span></button>` : ""}
     <div class="post-actions">
-      ${reactionButtons}
+      ${reactionButton}
       <button type="button" class="btn btn-small btn-action" data-action="toggle-comments" data-id="${esc(post.id)}">
         ${icon("comment", "icon icon-sm")} Comments${commentCount ? ` (${commentCount})` : ""}
       </button>
@@ -1276,10 +1384,11 @@ function reactionModalHtml(tab = "all") {
   REACTIONS.forEach(([key]) => {
     counts[key] = currentReactionRows.filter((r) => r.reaction === key).length;
   });
-  const tabs = [["all", "All"], ...REACTIONS.map(([key, , label]) => [key, label])]
-    .map(([key, label]) => `<button type="button" class="reaction-tab ${tab === key ? "active" : ""}"
+  const tabs = [["all", "", "All"],
+      ...REACTIONS.filter(([key]) => counts[key] || tab === key)]
+    .map(([key, emoji, label]) => `<button type="button" class="reaction-tab ${tab === key ? "active" : ""}"
         data-action="reaction-tab" data-tab="${key}" aria-pressed="${tab === key}">
-        ${key === "all" ? "" : icon(REACTION_ICONS[key], "icon icon-xs")}
+        ${emoji ? `<span class="reaction-emoji" aria-hidden="true">${emoji}</span>` : ""}
         ${label} <span class="reaction-tab-count">${counts[key] || 0}</span></button>`).join("");
   const rows = currentReactionRows.filter((r) => tab === "all" || r.reaction === tab);
   const labelFor = (key) => (REACTIONS.find(([k]) => k === key) || [])[2] || key;
@@ -1295,7 +1404,7 @@ function reactionModalHtml(tab = "all") {
         <span class="reactor-sub truncate">@${esc(profile ? profile.username : "unknown")} · ${esc(timeAgo(row.created_at))}</span>
       </span>
       <span class="reactor-badge reaction-${esc(row.reaction)}" title="${esc(labelFor(row.reaction))}">
-        ${icon(REACTION_ICONS[row.reaction] || "heart", "icon icon-sm")}
+        <span class="reaction-emoji" aria-hidden="true">${esc(reactionMeta(row.reaction)[1])}</span>
         <span>${esc(labelFor(row.reaction))}</span>
       </span>
     </button>`;
@@ -4160,6 +4269,11 @@ async function openEditPostModal(postId) {
 /* ---------------- Click actions ---------------- */
 
 document.addEventListener("click", async (event) => {
+  if (!event.target.closest(".react-wrap")) closePostReactionPickers();
+  if (suppressReactClick && event.target.closest(".react-btn")) {
+    suppressReactClick = false;
+    return;
+  }
   if (event.target.closest(".js-dark-toggle")) {
     toggleTheme();
     return;
@@ -4350,19 +4464,15 @@ document.addEventListener("click", async (event) => {
       }
 
       case "react": {
-        const reaction = btn.dataset.reaction;
-        const wasActive = btn.classList.contains("active");
-        if (wasActive) {
-          const { error } = await db.from("reactions").delete()
-            .eq("post_id", id).eq("user_id", currentUser.id);
-          if (error) throw error;
-        } else {
-          const { error } = await db.from("reactions").upsert(
-            { post_id: id, user_id: currentUser.id, reaction },
-            { onConflict: "post_id,user_id" });
-          if (error) throw error;
-        }
-        navigate(currentView, currentParams);
+        // Quick tap: Like, or remove your current reaction.
+        const current = btn.dataset.myReaction || null;
+        await setPostReaction(btn, id, current || "like");
+        break;
+      }
+
+      case "react-pick": {
+        const mainBtn = btn.closest(".react-wrap").querySelector(".react-btn");
+        await setPostReaction(mainBtn, id, btn.dataset.reaction);
         break;
       }
 
@@ -4830,6 +4940,32 @@ document.addEventListener("click", async (event) => {
   }
 });
 
+/* Post reaction picker: hover (desktop, CSS delay) or long-press. */
+let suppressReactClick = false;
+let reactPressTimer = null;
+document.addEventListener("pointerdown", (event) => {
+  const btn = event.target.closest ? event.target.closest(".react-btn") : null;
+  if (!btn || event.pointerType === "mouse") return;
+  clearTimeout(reactPressTimer);
+  reactPressTimer = setTimeout(() => {
+    const wrap = btn.closest(".react-wrap");
+    closePostReactionPickers(wrap);
+    wrap.classList.add("open");
+    btn.setAttribute("aria-expanded", "true");
+    suppressReactClick = true;
+    if (navigator.vibrate) navigator.vibrate(10);
+  }, 450);
+});
+["pointerup", "pointercancel", "pointerleave"].forEach((name) =>
+  document.addEventListener(name, () => clearTimeout(reactPressTimer)));
+document.addEventListener("contextmenu", (event) => {
+  if (event.target.closest && event.target.closest(".react-btn")) {
+    event.preventDefault();
+  }
+});
+window.addEventListener("scroll", () => closePostReactionPickers(),
+  { passive: true, capture: true });
+
 /* Swipe right to reply + long-press to react (touch), mirroring Messenger.
    Desktop gets hover action buttons on each bubble instead. */
 let messageGesture = null;
@@ -4987,6 +5123,7 @@ document.addEventListener("keydown", (event) => {
     closeMenus();
     closeModal();
     closeMessageReactionPicker();
+    closePostReactionPickers();
     return;
   }
   const el = event.target;

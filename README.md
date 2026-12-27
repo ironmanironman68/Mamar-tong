@@ -300,10 +300,16 @@ supabase/functions/username-login/index.ts
   message. The message box is a rounded pill with a round send button that
   lights up when you type. On desktop the list and chat sit side by side;
   on phones it is one screen at a time with a back button.
-- **Who reacted:** tap the reaction summary on any post (the counts above
-  Like/Love/Haha) to see everyone who reacted, with All / Like / Love /
-  Haha tabs. Tap a person to open their profile. The Like/Love/Haha
-  buttons themselves still add, switch or remove your reaction.
+- **Post reactions (Facebook-style):** one **Like** button under each
+  post — tap it to like, tap again to remove. Hover (desktop) or
+  long-press (phone) to open the floating picker: 👍 Like, ❤️ Love,
+  😆 Haha, 😮 Wow, 😢 Sad, 😡 Angry. The button then shows your
+  reaction in its colour. Wow/Sad/Angry need
+  `supabase/migrations/20261227_post_reactions.sql` run once in the
+  Supabase SQL Editor.
+- **Who reacted:** tap the reaction summary on any post to see everyone
+  who reacted, with All + per-reaction tabs. Tap a person to open
+  their profile.
 - **Chat reactions & swipe to reply:** long-press a chat message (or use
   the hover buttons on desktop) to react with ❤️ 😆 😮 😢 😡 👍; tap the
   same reaction again to remove it, and tap the reaction pill on a bubble

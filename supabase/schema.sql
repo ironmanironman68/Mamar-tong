@@ -90,7 +90,7 @@ create index if not exists posts_author_idx on public.posts (author_id, created_
 create table if not exists public.reactions (
   post_id    uuid not null references public.posts (id) on delete cascade,
   user_id    uuid not null references public.profiles (id) on delete cascade,
-  reaction   text not null check (reaction in ('like', 'love', 'haha')),
+  reaction   text not null check (reaction in ('like', 'love', 'haha', 'wow', 'sad', 'angry')),
   created_at timestamptz not null default now(),
   primary key (post_id, user_id)
 );
