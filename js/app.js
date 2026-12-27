@@ -64,6 +64,13 @@ const deliveredMarkedAt = new Map();
 let passwordRecovery = false;
 const profileCache = new Map();
 
+// Public profile columns only. last_active_at / show_active are private:
+// the database does not grant SELECT on them, and presence is only ever
+// read through the get_presence() RPC (see Active status below).
+const PROFILE_COLUMNS =
+  "id, username, display_name, bio, hometown, avatar_color, cover_color, " +
+  "avatar_path, cover_path, avatar_preset, is_admin, created_at";
+
 const COLORS = [
   ["Tea Green", "#0e7a4f"],
   ["Cha Amber", "#f2a541"],
@@ -206,6 +213,250 @@ function toggleTheme() {
   applyTheme(currentTheme() === "dark" ? "light" : "dark");
 }
 applyTheme(currentTheme(), false);
+
+/* ---------------- Active status (online presence) ----------------
+   Green dot + "Active now / Active Xm ago" in the inbox, chat header,
+   friends, search and profiles. Privacy is reciprocal and enforced by
+   the database (get_presence RPC): turn yours off in the menu and
+   nobody sees you — and you stop seeing everybody else. Until the
+   active-status migration is run, everything here quietly does
+   nothing and the toggle explains it is not set up yet. */
+
+const PRESENCE_ONLINE_MS = 2 * 60 * 1000;      // heartbeat < 2m = active now
+const PRESENCE_HEARTBEAT_MS = 45 * 1000;       // heartbeat cadence
+const PRESENCE_POLL_MS = 30 * 1000;            // presence refresh cadence
+let presenceAvailable = true;   // false once the RPCs prove missing
+let showActiveStatus = null;    // own toggle: true / false / null = unknown
+let presenceCache = new Map();  // user id -> last-active epoch ms, or null
+let presenceHeartbeatTimer = null;
+let presencePollTimer = null;
+let lastHeartbeatAt = 0;
+let presenceRefreshQueued = false;
+
+function isMissingPresence(error) {
+  const msg = (error && error.message) || String(error || "");
+  return /heartbeat|get_presence|set_active_status|get_active_status|last_active_at|show_active|schema cache|Could not find the (table|function|column)/i.test(msg);
+}
+
+function presenceLabel(lastActiveMs, now = Date.now()) {
+  if (!lastActiveMs) return "";
+  const diff = now - lastActiveMs;
+  if (diff < PRESENCE_ONLINE_MS) return "Active now";
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 60) return `Active ${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `Active ${hours}h ago`;
+  if (hours < 48) return "Active yesterday";
+  return "";
+}
+
+function isActiveNow(lastActiveMs, now = Date.now()) {
+  return Boolean(lastActiveMs) && now - lastActiveMs < PRESENCE_ONLINE_MS;
+}
+
+/* Avatar with a green dot slot. The dot starts hidden and is switched
+   on by updatePresenceDom() once presence data arrives. */
+function avatarWithPresenceHtml(profile, size = "md") {
+  if (!profile) return avatarHtml(profile, size);
+  return `<span class="avatar-wrap avatar-wrap-${size}">${avatarHtml(profile, size)}<span
+    class="presence-dot" data-presence-dot="${esc(profile.id)}" hidden
+    role="img" aria-label="Active now" title="Active now"></span></span>`;
+}
+
+function groupAvatarWithPresenceHtml(memberIds) {
+  const ids = (memberIds || []).filter((id) => id !== (currentUser && currentUser.id));
+  return `<span class="avatar-wrap"><span class="group-avatar" aria-hidden="true">${icon("users")}</span><span
+    class="presence-dot" data-presence-group-dot="${esc(ids.join(","))}" hidden
+    role="img" aria-label="Someone is active now" title="Active now"></span></span>`;
+}
+
+function presenceTextHtml(userId, className = "presence-text", prefix = "") {
+  return `<span class="${className}" data-presence-text="${esc(userId)}"
+    data-presence-prefix="${esc(prefix)}"></span>`;
+}
+
+function syncActiveStatusToggle() {
+  document.querySelectorAll(".js-active-toggle").forEach((el) => {
+    el.setAttribute("aria-checked", String(showActiveStatus !== false));
+  });
+}
+
+/* Paint cached presence into whatever is on screen, in place — no
+   re-render, so scroll position and typing are never disturbed. */
+function updatePresenceDom() {
+  const now = Date.now();
+  document.querySelectorAll("[data-presence-dot]").forEach((el) => {
+    el.hidden = !isActiveNow(presenceCache.get(el.dataset.presenceDot), now);
+  });
+  document.querySelectorAll("[data-presence-group-dot]").forEach((el) => {
+    const ids = (el.dataset.presenceGroupDot || "").split(",").filter(Boolean);
+    el.hidden = !ids.some((id) => isActiveNow(presenceCache.get(id), now));
+  });
+  document.querySelectorAll("[data-presence-text]").forEach((el) => {
+    const label = presenceLabel(presenceCache.get(el.dataset.presenceText), now);
+    const fallback = el.dataset.presenceFallback || "";
+    el.textContent = label
+      ? `${el.dataset.presencePrefix || ""}${label}` : fallback;
+    el.classList.toggle("is-active", label === "Active now");
+  });
+  document.querySelectorAll("[data-presence-group]").forEach((el) => {
+    const ids = (el.dataset.presenceGroup || "").split(",").filter(Boolean);
+    const active = ids.filter(
+      (id) => isActiveNow(presenceCache.get(id), now)).length;
+    const members = el.dataset.presenceMembers || "";
+    el.textContent = active
+      ? `${members ? `${members} · ` : ""}${active} active now`
+      : (el.dataset.presenceFallback || "");
+    el.classList.toggle("is-active", active > 0);
+  });
+}
+
+function presenceIdsInDom() {
+  const ids = new Set();
+  document.querySelectorAll(
+    "[data-presence-dot], [data-presence-text]").forEach((el) => {
+    const id = el.dataset.presenceDot || el.dataset.presenceText;
+    if (id) ids.add(id);
+  });
+  document.querySelectorAll(
+    "[data-presence-group], [data-presence-group-dot]").forEach((el) => {
+    (el.dataset.presenceGroup || el.dataset.presenceGroupDot || "")
+      .split(",").filter(Boolean).forEach((id) => ids.add(id));
+  });
+  return [...ids];
+}
+
+async function refreshPresence(ids) {
+  if (!db || !currentUser || !presenceAvailable) return;
+  if (showActiveStatus === false) {
+    // Reciprocal: mine is off, so I see nobody. Clear and repaint.
+    presenceCache.clear();
+    updatePresenceDom();
+    return;
+  }
+  const wanted = [...new Set((ids || []).filter(Boolean))];
+  if (!wanted.length) { updatePresenceDom(); return; }
+  for (let i = 0; i < wanted.length; i += 200) {
+    const chunk = wanted.slice(i, i + 200);
+    const { data, error } = await db.rpc("get_presence", { user_ids: chunk });
+    if (error) {
+      if (isMissingPresence(error)) presenceAvailable = false;
+      return;
+    }
+    const seen = new Set();
+    (data || []).forEach((row) => {
+      seen.add(row.user_id);
+      presenceCache.set(row.user_id, new Date(row.last_active_at).getTime());
+    });
+    // No row = off, or inactive 48h+: show nothing for them.
+    chunk.forEach((id) => { if (!seen.has(id)) presenceCache.set(id, null); });
+  }
+  updatePresenceDom();
+}
+
+/* After a render, fetch presence for whoever is now on screen. */
+function queuePresenceRefresh() {
+  if (presenceRefreshQueued) return;
+  presenceRefreshQueued = true;
+  setTimeout(() => {
+    presenceRefreshQueued = false;
+    updatePresenceDom();
+    refreshPresence(presenceIdsInDom()).catch(() => {});
+  }, 0);
+}
+
+async function sendHeartbeat(force = false) {
+  if (!db || !currentUser || !presenceAvailable) return;
+  if (!force && document.hidden) return;               // pause in background
+  if (!force && Date.now() - lastHeartbeatAt < PRESENCE_HEARTBEAT_MS - 5000) return;
+  lastHeartbeatAt = Date.now();
+  const { data, error } = await db.rpc("heartbeat");
+  if (error) {
+    if (isMissingPresence(error)) presenceAvailable = false;
+    return;
+  }
+  if (typeof data === "boolean" && data !== showActiveStatus) {
+    showActiveStatus = data;
+    syncActiveStatusToggle();
+    if (!data) { presenceCache.clear(); updatePresenceDom(); }
+  }
+}
+
+function startPresence() {
+  stopPresenceTimers();
+  if (!currentUser) return;
+  sendHeartbeat(true).then(() => queuePresenceRefresh()).catch(() => {});
+  presenceHeartbeatTimer = setInterval(() => {
+    sendHeartbeat().catch(() => {});
+  }, PRESENCE_HEARTBEAT_MS);
+  presencePollTimer = setInterval(() => {
+    if (document.hidden) return;
+    refreshPresence(presenceIdsInDom()).catch(() => {});
+  }, PRESENCE_POLL_MS);
+}
+
+function stopPresenceTimers() {
+  clearInterval(presenceHeartbeatTimer);
+  clearInterval(presencePollTimer);
+  presenceHeartbeatTimer = null;
+  presencePollTimer = null;
+}
+
+function stopPresence() {
+  stopPresenceTimers();
+  presenceCache.clear();
+  showActiveStatus = null;
+  lastHeartbeatAt = 0;
+  syncActiveStatusToggle();
+}
+
+async function toggleActiveStatus() {
+  if (!db || !currentUser) return;
+  if (!presenceAvailable) {
+    toast("Active status is not set up yet — the owner needs to run the active status update in Supabase.", true);
+    return;
+  }
+  const next = showActiveStatus === false;   // unknown counts as on
+  const previous = showActiveStatus;
+  showActiveStatus = next;
+  syncActiveStatusToggle();
+  const { error } = await db.rpc("set_active_status", { enabled: next });
+  if (error) {
+    showActiveStatus = previous;
+    syncActiveStatusToggle();
+    if (isMissingPresence(error)) {
+      presenceAvailable = false;
+      toast("Active status is not set up yet — the owner needs to run the active status update in Supabase.", true);
+    } else {
+      toast(friendlyError(error), true);
+    }
+    return;
+  }
+  if (next) {
+    lastHeartbeatAt = 0;
+    await sendHeartbeat(true).catch(() => {});
+    queuePresenceRefresh();
+    toast("Active status on — friends can see when you are active.");
+  } else {
+    presenceCache.clear();
+    updatePresenceDom();
+    toast("Active status off — nobody sees you, and you won't see others.");
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && currentUser) {
+    sendHeartbeat().catch(() => {});
+    refreshPresence(presenceIdsInDom()).catch(() => {});
+  }
+});
+window.addEventListener("pagehide", () => {
+  // Best effort: stamp last-active as we leave (may not land on mobile).
+  if (currentUser && Date.now() - lastHeartbeatAt > 10000) {
+    sendHeartbeat(true).catch(() => {});
+  }
+});
+
 
 /* ---------------- Small helpers ---------------- */
 
@@ -432,6 +683,7 @@ function openModal(html) {
       <div class="modal" role="dialog" aria-modal="true">${html}</div>
     </div>`;
   initAutoGrow(root);
+  queuePresenceRefresh();
   const first = root.querySelector("input, textarea, select, button");
   if (first) first.focus();
 }
@@ -1078,7 +1330,7 @@ async function fetchProfiles(ids) {
   const wanted = [...new Set((ids || []).filter(Boolean))];
   const missing = wanted.filter((id) => !profileCache.has(id));
   if (missing.length) {
-    const { data, error } = await db.from("profiles").select("*").in("id", missing);
+    const { data, error } = await db.from("profiles").select(PROFILE_COLUMNS).in("id", missing);
     if (error) throw error;
     (data || []).forEach((p) => profileCache.set(p.id, p));
   }
@@ -1142,10 +1394,10 @@ function personActionsHtml(profile, state) {
 function personRowHtml(profile, friendships) {
   const state = friendState(friendships, profile.id);
   return `<div class="person-row">
-    ${avatarHtml(profile)}
+    ${avatarWithPresenceHtml(profile)}
     <div class="person-info">
       <button type="button" class="post-author truncate" title="${esc(profile.display_name)}" data-action="open-profile" data-id="${esc(profile.id)}" data-username="${esc(profile.username)}">${esc(profile.display_name)}</button>
-      <div class="sub truncate" title="@${esc(profile.username)}${profile.hometown ? ` · ${esc(profile.hometown)}` : ""}">@${esc(profile.username)}${profile.hometown ? ` · ${esc(profile.hometown)}` : ""}</div>
+      <div class="sub truncate" title="@${esc(profile.username)}${profile.hometown ? ` · ${esc(profile.hometown)}` : ""}">@${esc(profile.username)}${profile.hometown ? ` · ${esc(profile.hometown)}` : ""}${presenceTextHtml(profile.id, "presence-text", " · ")}</div>
     </div>
     <div class="person-actions">${personActionsHtml(profile, state)}</div>
   </div>`;
@@ -1499,7 +1751,7 @@ async function renderFriends() {
   viewEl.innerHTML = `${pageHeadHtml("Friends", "Your people on Mamar Tong.", `<a class="btn btn-small btn-primary" href="#/search" data-nav="search">${icon("search", "icon icon-sm")} Search people</a>`)}${loadingHtml("Loading people…")}`;
   const friendships = await loadFriendships();
   const { data: people, error } = await db
-    .from("profiles").select("*").neq("id", currentUser.id)
+    .from("profiles").select(PROFILE_COLUMNS).neq("id", currentUser.id)
     .order("display_name").limit(200);
   if (error) throw error;
   (people || []).forEach((p) => profileCache.set(p.id, p));
@@ -1551,7 +1803,7 @@ async function renderSearch(params = {}) {
   if (!query) {
     const friendships = await loadFriendships();
     const { data: people, error } = await db
-      .from("profiles").select("*").neq("id", currentUser.id)
+      .from("profiles").select(PROFILE_COLUMNS).neq("id", currentUser.id)
       .order("created_at", { ascending: false }).limit(20);
     if (error) throw error;
     const box = document.getElementById("search-results");
@@ -1575,9 +1827,9 @@ async function renderSearch(params = {}) {
   // Separate queries (merged below) so names with spaces or commas in the
   // search text cannot break PostgREST's or() filter syntax.
   const peopleQueries = await Promise.all([
-    db.from("profiles").select("*").ilike("display_name", like).limit(30),
-    db.from("profiles").select("*").ilike("username", `%${usernameQuery}%`).limit(30),
-    db.from("profiles").select("*").ilike("hometown", like).limit(30),
+    db.from("profiles").select(PROFILE_COLUMNS).ilike("display_name", like).limit(30),
+    db.from("profiles").select(PROFILE_COLUMNS).ilike("username", `%${usernameQuery}%`).limit(30),
+    db.from("profiles").select(PROFILE_COLUMNS).ilike("hometown", like).limit(30),
   ]);
   for (const result of peopleQueries) {
     if (result.error) throw result.error;
@@ -1678,7 +1930,7 @@ async function renderProfile(params = {}) {
   } else if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)) {
     profile = await fetchProfile(key);
   } else {
-    const { data, error } = await db.from("profiles").select("*")
+    const { data, error } = await db.from("profiles").select(PROFILE_COLUMNS)
       .eq("username", key.replace(/^@/, "").toLowerCase()).maybeSingle();
     if (error) throw error;
     profile = data;
@@ -1710,11 +1962,14 @@ async function renderProfile(params = {}) {
     <section class="card">
       ${coverHtml(profile)}
       <div class="profile-head">
-        ${avatarHtml(profile, "lg")}
+        ${avatarWithPresenceHtml(profile, "lg")}
         <div class="who">
           <h1>${esc(profile.display_name)}</h1>
           <div class="profile-username">@${esc(profile.username)}
             ${profile.is_admin ? `<span class="admin-badge">${icon("shield", "icon icon-xs")} Admin</span>` : ""}</div>
+          ${isSelf && showActiveStatus === false
+            ? `<div class="presence-text">Active status off</div>`
+            : `<div>${presenceTextHtml(profile.id)}</div>`}
         </div>
         <div class="person-actions">${personActionsHtml(profile, friendState(friendships, profile.id))}
           ${isSelf ? "" : `<button type="button" class="btn btn-small btn-ghost"
@@ -2246,15 +2501,18 @@ function conversationRowsHtml(conversations, activeId = "", query = "") {
       ? `${lastMessage.sender_id === currentUser.id ? "You: " : senderName ? `${senderName.split(" ")[0]}: ` : ""}${messagePreviewText(lastMessage)}`
       : "No messages yet — say salaam!";
     const avatar = conversation.is_group
-      ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
-      : avatarHtml(others[0]);
+      ? groupAvatarWithPresenceHtml(others.map((m) => m.id))
+      : avatarWithPresenceHtml(others[0]);
+    const presenceHtml = conversation.is_group
+      ? `<span class="presence-text" data-presence-group="${esc(others.map((m) => m.id).join(","))}"></span>`
+      : (others[0] ? presenceTextHtml(others[0].id) : "");
     const when = lastMessage ? lastMessage.created_at : conversation.created_at;
     return `<a class="conversation-row ${conversation.id === activeId ? "active" : ""} ${unread ? "has-unread" : ""}"
         href="#/inbox/${esc(conversation.id)}" data-action="open-conversation" data-id="${esc(conversation.id)}"
         aria-label="Chat with ${esc(title)}${unread ? `, ${unread} unread` : ""}">
       <span class="conversation-avatar">${avatar}</span>
       <span class="conversation-info">
-        <span class="name"><span class="truncate" title="${esc(title)}">${esc(title)}</span></span>
+        <span class="name"><span class="truncate" title="${esc(title)}">${esc(title)}</span>${presenceHtml}</span>
         <span class="preview ${unread ? "unread" : ""}" title="${esc(preview)}">${esc(preview)}</span>
       </span>
       <span class="conversation-side">
@@ -2313,21 +2571,22 @@ async function searchInboxPeople(query, seq) {
   if (q.length < 2) { box.innerHTML = ""; return; }
   const pattern = `%${q.replace(/[%_,()\\]/g, "")}%`;
   const { data, error } = await db
-    .from("profiles").select("*").neq("id", currentUser.id)
+    .from("profiles").select(PROFILE_COLUMNS).neq("id", currentUser.id)
     .or(`display_name.ilike.${pattern},username.ilike.${pattern}`)
     .order("display_name").limit(8);
   if (error || seq !== inboxSearchSeq) return;
   const people = data || [];
   box.innerHTML = people.length ? `<h2 class="inbox-section-title">People</h2>` +
     people.map((person) => `<div class="conversation-row person-result">
-      <span class="conversation-avatar">${avatarHtml(person)}</span>
+      <span class="conversation-avatar">${avatarWithPresenceHtml(person)}</span>
       <span class="conversation-info">
-        <span class="name"><span class="truncate" title="${esc(person.display_name)}">${esc(person.display_name)}</span></span>
+        <span class="name"><span class="truncate" title="${esc(person.display_name)}">${esc(person.display_name)}</span>${presenceTextHtml(person.id)}</span>
         <span class="preview">@${esc(person.username)}</span>
       </span>
       <button type="button" class="btn btn-small btn-primary"
         data-action="message-person" data-id="${esc(person.id)}">Chat</button>
     </div>`).join("") : "";
+  queuePresenceRefresh();
 }
 
 async function renderInbox() {
@@ -2350,7 +2609,7 @@ async function renderInbox() {
 
 async function peoplePickerList(excludeIds = []) {
   const { data, error } = await db
-    .from("profiles").select("*").neq("id", currentUser.id)
+    .from("profiles").select(PROFILE_COLUMNS).neq("id", currentUser.id)
     .order("display_name").limit(200);
   if (error) throw error;
   return (data || []).filter((p) => !excludeIds.includes(p.id));
@@ -2363,10 +2622,10 @@ async function openNewPrivateChat() {
     <p class="post-meta">Choose who to message privately.</p>
     ${people.length ? people.map((p) => `
       <div class="person-row">
-        ${avatarHtml(p)}
+        ${avatarWithPresenceHtml(p)}
         <div class="person-info">
           <div class="name">${esc(p.display_name)}</div>
-          <div class="sub">@${esc(p.username)}</div>
+          <div class="sub">@${esc(p.username)}${presenceTextHtml(p.id, "presence-text", " · ")}</div>
         </div>
         <button type="button" class="btn btn-small btn-primary"
           data-action="message-person" data-id="${esc(p.id)}">Chat</button>
@@ -2413,10 +2672,10 @@ async function openAddGroupMember(conversationId, memberIds) {
     <p class="post-meta">New members see messages from when they join — not the earlier history.</p>
     ${people.length ? people.map((p) => `
       <div class="person-row">
-        ${avatarHtml(p)}
+        ${avatarWithPresenceHtml(p)}
         <div class="person-info">
           <div class="name">${esc(p.display_name)}</div>
-          <div class="sub">@${esc(p.username)}</div>
+          <div class="sub">@${esc(p.username)}${presenceTextHtml(p.id, "presence-text", " · ")}</div>
         </div>
         <button type="button" class="btn btn-small btn-primary"
           data-action="add-group-member" data-id="${esc(conversationId)}"
@@ -3042,15 +3301,18 @@ async function renderChat(params = {}) {
               aria-label="Open ${conversation.is_group ? "group" : "chat"} settings"
               title="${conversation.is_group ? "Group settings" : "Chat settings"}">
             ${conversation.is_group
-              ? `<span class="group-avatar" aria-hidden="true">${icon("users")}</span>`
-              : avatarHtml(others[0])}
+              ? groupAvatarWithPresenceHtml(others.map((m) => m.id))
+              : avatarWithPresenceHtml(others[0])}
             <span class="chat-title-wrap">
               <span class="chat-title truncate" title="${esc(title)}">${esc(title)}</span>
-              <span class="chat-members truncate" title="${esc(conversation.is_group ? memberNames.join(", ") : (others[0] ? `${others[0].display_name} · @${others[0].username}` : ""))}">
-                ${conversation.is_group
-                  ? `${members.length} members · ${esc(memberNames.map((n) => n.split(" ")[0]).join(", "))}`
-                  : (others[0] ? `@${esc(others[0].username)}` : "Private chat")}
-              </span>
+              ${conversation.is_group
+                ? `<span class="chat-members truncate" title="${esc(memberNames.join(", "))}"
+                    data-presence-group="${esc(others.map((m) => m.id).join(","))}"
+                    data-presence-members="${members.length} members"
+                    data-presence-fallback="${esc(`${members.length} members · ${memberNames.map((n) => n.split(" ")[0]).join(", ")}`)}">${members.length} members · ${esc(memberNames.map((n) => n.split(" ")[0]).join(", "))}</span>`
+                : `<span class="chat-members truncate"${others[0] ? `
+                    data-presence-text="${esc(others[0].id)}"
+                    data-presence-fallback="@${esc(others[0].username)}"` : ""}>${others[0] ? `@${esc(others[0].username)}` : "Private chat"}</span>`}
             </span>
           </button>
           <div class="chat-head-actions">
@@ -3892,6 +4154,7 @@ function updateShellProfile() {
   setText("drawer-username", `@${currentProfile.username}`);
   // Admin entries exist in the shell but stay hidden unless this account
   // is an admin (pre-migration profiles have no is_admin -> hidden).
+  syncActiveStatusToggle();
   const showAdmin = currentProfile.is_admin === true;
   document.querySelectorAll("[data-admin-nav]").forEach((el) => {
     el.hidden = !showAdmin;
@@ -3939,6 +4202,7 @@ async function navigate(viewName, params = {}, options = {}) {
   try {
     await RENDERERS[viewName](params);
     initAutoGrow(viewEl);
+    queuePresenceRefresh();
   } catch (error) {
     console.error(error);
     viewEl.innerHTML = `${pageHeadHtml("Something went wrong")}
@@ -4072,6 +4336,7 @@ function subscribeRealtime() {
 
 async function handleSession(session) {
   if (!session || !session.user) {
+    stopPresence();
     currentUser = null;
     currentProfile = null;
     document.title = "Mamar Tong — Our own Adda place";
@@ -4094,7 +4359,7 @@ async function handleSession(session) {
   }
 
   const { data: profile, error } = await db
-    .from("profiles").select("*").eq("id", currentUser.id).maybeSingle();
+    .from("profiles").select(PROFILE_COLUMNS).eq("id", currentUser.id).maybeSingle();
   if (error) {
     renderAuth("login", friendlyError(error));
     return;
@@ -4107,6 +4372,7 @@ async function handleSession(session) {
 
   currentProfile = profile;
   profileCache.set(profile.id, profile);
+  startPresence();
   authEl.hidden = true;
   authEl.innerHTML = "";
   appEl.hidden = false;
@@ -4276,6 +4542,10 @@ document.addEventListener("click", async (event) => {
   }
   if (event.target.closest(".js-dark-toggle")) {
     toggleTheme();
+    return;
+  }
+  if (event.target.closest(".js-active-toggle")) {
+    toggleActiveStatus();
     return;
   }
   const menuButton = event.target.closest("#menu-button");
@@ -5556,7 +5826,7 @@ document.addEventListener("submit", async (event) => {
       let mediaUnavailable = false;
       const saveProfile = async (updates) => {
         const { data, error } = await db.from("profiles")
-          .update(updates).eq("id", currentUser.id).select().single();
+          .update(updates).eq("id", currentUser.id).select(PROFILE_COLUMNS).single();
         if (error) throw error;
         return data;
       };

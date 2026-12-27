@@ -338,6 +338,24 @@ supabase/functions/username-login/index.ts
   remembered on that device; on a first visit the site follows the
   device's light/dark setting. Chat themes still apply inside chats.
 
+- **Active status:** a green dot and "Active now / Active Xm ago" show
+  in the Inbox, chat header, Friends, Search and profiles. Open the
+  menu (hamburger drawer) and flip the **Active status** switch to
+  turn yours on or off (it is on by default, and the choice is saved
+  on your account, so it follows you across devices). It works like
+  Messenger: if yours is off, nobody sees your dot or last-active
+  time — and you stop seeing everybody else's too. That privacy is
+  enforced in the database, not just hidden on the page: presence
+  timestamps are never sent to anyone unless both people have the
+  switch on, and nothing older than 48 hours is ever shown.
+- **Active status database update:** existing installs need one more
+  one-time migration — run
+  `supabase/migrations/20261227_active_status.sql` once in Supabase →
+  **SQL Editor** → **Run** (safe to re-run). Fresh installs get it
+  from `supabase/schema.sql` automatically. Until it is run, the site
+  works as before, no dots show, and flipping the switch politely
+  says it is not set up yet.
+
 ## Admin dashboard & reports
 
 The owner can see how Mamar Tong is doing from inside the site: total

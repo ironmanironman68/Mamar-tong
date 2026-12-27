@@ -29,7 +29,7 @@
   <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/icon-512.png">
   <script>(function(){try{var t=localStorage.getItem("mamar-tong-theme");if(t!=="dark"&&t!=="light"){t=window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="light";}})();</script>
-  <link rel="stylesheet" href="css/styles.css?v=20261227-reaction-time">
+  <link rel="stylesheet" href="css/styles.css?v=20261227-active-status">
 </head>
 <body>
   <!-- Shown when js/config.js still has placeholder values -->
@@ -121,6 +121,7 @@
         <hr>
         <a class="nav-item" href="#/edit-profile" data-nav="edit-profile"><span class="nav-icon"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/></svg></span><span>Edit profile</span></a>
         <button type="button" class="nav-item dark-mode-toggle js-dark-toggle" role="switch" aria-checked="false" aria-label="Dark mode"><span class="nav-icon"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></span><span>Dark mode</span><span class="switch" aria-hidden="true"><span class="switch-knob"></span></span></button>
+        <button type="button" class="nav-item active-status-toggle js-active-toggle" role="switch" aria-checked="true" aria-label="Active status"><span class="nav-icon"><span class="presence-menu-dot" aria-hidden="true"></span></span><span>Active status</span><span class="switch" aria-hidden="true"><span class="switch-knob"></span></span></button>
         <button type="button" class="nav-item js-logout"><span class="nav-icon"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg></span><span>Log out</span></button>
       </nav>
       <div class="sidebar-note">
@@ -184,6 +185,6 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.min.js"
           integrity="sha384-xPlYsSCG/gQjLwknZeAPdZpraBh7KIZ+GVbdBo3yzz8sCINvO7Kj215CUGYANena"
           crossorigin="anonymous"></script>
-  <script src="js/app.js?v=20261227-reaction-time"></script>
+  <script src="js/app.js?v=20261227-active-status"></script>
 </body>
 </html>
