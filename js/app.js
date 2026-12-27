@@ -1961,7 +1961,7 @@ function gameBannerHtml() {
     <span class="badge game-new-badge">NEW</span>
     <span class="game-banner-play">Play</span>
   </a>
-  <a class="game-banner game-banner-mithya" href="https://mamar-ke-mithya.vercel.app" target="_blank" rel="noopener"
+  <a class="game-banner game-banner-mithya" href="https://mamar-find-the-liar.vercel.app" target="_blank" rel="noopener"
       aria-label="Play Find the Liar, the Mamar Tong multiplayer lying game">
     <span class="game-banner-icon">${icon("gamepad")}</span>
     <span class="game-banner-text"><strong>Find the Liar 🤫</strong>
@@ -3732,7 +3732,7 @@ async function renderChat(params = {}) {
    normal member calling them directly gets "Admins only" and no data.
    No emails are ever shown. */
 
-let adminTab = "overview";        // overview | users | reports | game
+let adminTab = "overview";        // overview | users | reports | game | liar
 let adminReportFilter = "open";   // open | resolved | dismissed | all
 let adminData = null;             // { overview, users, reports, game }
 let adminLoading = false;
@@ -3759,11 +3759,12 @@ async function loadAdminData() {
   // Reports are loaded once with "all" (newest 100) so the filter chips
   // can show real counts and switching filters is instant. The RPC and
   // its admin check are unchanged.
-  const [overview, users, reports, game] = await Promise.all([
+  const [overview, users, reports, game, liar] = await Promise.all([
     db.rpc("admin_overview"),
     db.rpc("admin_list_users"),
     db.rpc("admin_list_reports", { status_filter: "all" }),
     db.rpc("admin_game_overview"),
+    db.rpc("admin_liar_overview"),
   ]);
   if (overview.error) throw overview.error;
   if (users.error) throw users.error;
@@ -3776,6 +3777,8 @@ async function loadAdminData() {
     reports: reports.data || [],
     game: game.error ? null : (game.data || {}),
     gameError: game.error ? friendlyError(game.error) : "",
+    liar: liar.error ? null : (liar.data || {}),
+    liarError: liar.error ? friendlyError(liar.error) : "",
   };
   adminUpdatedAt = new Date();
   return adminData;
@@ -3814,6 +3817,10 @@ function adminTabsHtml() {
     ["game", "Cha Catcher", "gamepad",
       adminData.game
         ? `<span class="admin-tab-count">${adminNumber(adminData.game.total_scores)}</span>`
+        : ""],
+    ["liar", "Find the Liar", "flag",
+      adminData.liar
+        ? `<span class="admin-tab-count">${adminNumber(adminData.liar.active_rooms)}</span>`
         : ""],
   ].map(([key, label, iconName, badge]) => `
     <button type="button" class="admin-tab ${adminTab === key ? "active" : ""}"
@@ -4227,6 +4234,74 @@ function adminGameHtml(game) {
     </p>`;
 }
 
+
+function adminLiarHtml(liar) {
+  if (!liar) {
+    return `<section class="card admin-panel">
+      ${adminSectionHeadHtml("flag", "Find the Liar",
+        "The game dashboard backend is not set up yet.")}
+      <p class="post-meta">${esc(adminData.liarError || "Run the latest Supabase migration, then refresh.")}</p>
+    </section>`;
+  }
+  const phaseLabels = { lobby: "Lobby", clue: "Clue time", vote: "Voting", reveal: "Reveal" };
+  const phaseTiles = (liar.rooms_by_phase || []).map((d) => `
+    <div class="admin-activity-tile">
+      <span class="admin-activity-icon" aria-hidden="true">${icon("flag", "icon icon-sm")}</span>
+      <strong>${adminNumber(d.count)}</strong>
+      <span>${esc(phaseLabels[d.phase] || d.phase)}</span>
+    </div>`).join("");
+  const rooms = (liar.recent_rooms || []).map((room) => `
+    <div class="admin-row">
+      <div class="admin-row-info">
+        <strong class="truncate">Room ${esc(room.code)} · ${esc(phaseLabels[room.phase] || room.phase)}</strong>
+        <div class="sub truncate">${adminNumber(room.players)} players ·
+          round ${adminNumber(room.round)} · ${esc(timeAgo(room.created_at))}</div>
+        <div class="sub truncate">${esc(room.player_names || "")}</div>
+      </div>
+      <button type="button" class="btn btn-small btn-ghost admin-game-delete"
+        data-action="admin-liar-delete" data-id="${esc(room.code)}"
+        aria-label="Delete this room">${icon("trash", "icon icon-sm")}</button>
+    </div>`).join("");
+  const top = (liar.top_players || []).map((player, i) => `
+    <div class="admin-row">
+      <span class="admin-rank admin-rank-${Math.min(i + 1, 4)}">${i + 1}</span>
+      <div class="admin-row-info"><strong class="truncate">${esc(player.name)}</strong></div>
+      <strong>${adminNumber(player.score)} pts</strong>
+    </div>`).join("");
+  const empty = (title, sub) => `<div class="empty-state admin-empty">
+      <span class="empty-icon" aria-hidden="true">${icon("flag", "icon icon-lg")}</span>
+      <h2>${esc(title)}</h2><p>${esc(sub)}</p></div>`;
+  return `
+    ${adminSectionHeadHtml("flag", "Find the Liar",
+      "Live rooms, players and moderation for the multiplayer game. Rooms expire after a day.")}
+    <div class="admin-stats">
+      ${adminStatCard("flag", "Active rooms", liar.active_rooms,
+        `+${adminNumber(liar.rooms_today)} created today`)}
+      ${adminStatCard("users", "Players in rooms", liar.players_now,
+        "right now", "tone-amber")}
+      ${adminStatCard("chart", "Rounds played", liar.rounds_played,
+        "in active rooms")}
+      ${adminStatCard("gamepad", "Rooms today", liar.rooms_today,
+        "new games started", "tone-amber")}
+    </div>
+    <section class="card admin-panel">
+      ${adminSectionHeadHtml("chart", "Rooms by stage", "Where each live game is right now.")}
+      <div class="admin-activity">${phaseTiles}</div>
+    </section>
+    <section class="card admin-panel">
+      ${adminSectionHeadHtml("users", "Top players", "Highest scores in active rooms.")}
+      ${top || empty("No scores yet", "Scores appear after the first finished round.")}
+    </section>
+    <section class="card admin-panel">
+      ${adminSectionHeadHtml("clock", "Recent rooms", "Newest 20 rooms. Delete closes a room for everyone.")}
+      ${rooms || empty("No rooms yet", "When friends create a room, it will show up here.")}
+    </section>
+    <p class="post-meta" style="margin-top:14px">
+      <a class="btn btn-small" href="https://mamar-find-the-liar.vercel.app"
+        target="_blank" rel="noopener">${icon("flag", "icon icon-sm")} Open Find the Liar</a>
+    </p>`;
+}
+
 function adminPageHtml() {
   const body = adminTab === "users"
     ? adminUsersHtml(adminData.users)
@@ -4234,7 +4309,9 @@ function adminPageHtml() {
       ? adminReportsHtml(adminData.reports)
       : adminTab === "game"
         ? adminGameHtml(adminData.game)
-        : adminOverviewHtml(adminData.overview);
+        : adminTab === "liar"
+          ? adminLiarHtml(adminData.liar)
+          : adminOverviewHtml(adminData.overview);
   return `<div class="admin-page">
     ${adminHeadHtml()}
     ${adminTabsHtml()}
@@ -5694,6 +5771,21 @@ document.addEventListener("click", async (event) => {
         });
         if (error) throw error;
         toast("Score deleted from the leaderboard.");
+        await loadAdminData();
+        if (currentView === "admin") viewEl.innerHTML = adminPageHtml();
+        break;
+      }
+
+      case "admin-liar-delete": {
+        const ok = await confirmModal("Delete this room?",
+          `Room ${id} will be closed for everyone playing in it.`,
+          "Delete");
+        if (!ok) break;
+        const { error } = await db.rpc("admin_delete_liar_room", {
+          room_code: id,
+        });
+        if (error) throw error;
+        toast("Room deleted.");
         await loadAdminData();
         if (currentView === "admin") viewEl.innerHTML = adminPageHtml();
         break;
