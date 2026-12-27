@@ -737,7 +737,7 @@ function peopleSkeletonHtml() {
    sessionStorage (per user) so a reload paints before the network.
    Signed media URLs are stripped before caching so hydration always
    re-signs them; presence is repainted after every paint. */
-const VIEW_CACHE_PREFIX = "mamar-tong-view-v2:"; // v2: home gained the game banner
+const VIEW_CACHE_PREFIX = "mamar-tong-view-v3:"; // v2: home gained the game banner
 function cleanHtmlForCache(html) {
   try {
     const doc = new DOMParser().parseFromString(html, "text/html");
@@ -1958,6 +1958,14 @@ function gameBannerHtml() {
     <span class="game-banner-icon">${icon("gamepad")}</span>
     <span class="game-banner-text"><strong>Cha Catcher</strong>
       <small>New game! Catch the cha, dodge the chilli.</small></span>
+    <span class="badge game-new-badge">NEW</span>
+    <span class="game-banner-play">Play</span>
+  </a>
+  <a class="game-banner game-banner-mithya" href="https://mamar-ke-mithya.vercel.app" target="_blank" rel="noopener"
+      aria-label="Play Ke Mithya, the Mamar Tong multiplayer lying game">
+    <span class="game-banner-icon">${icon("gamepad")}</span>
+    <span class="game-banner-text"><strong>Ke Mithya? 🤫</strong>
+      <small>Multiplayer! 3-8 friends, one secret word, one liar.</small></span>
     <span class="badge game-new-badge">NEW</span>
     <span class="game-banner-play">Play</span>
   </a>`;
