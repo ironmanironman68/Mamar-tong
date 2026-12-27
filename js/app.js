@@ -184,6 +184,7 @@ const ICON_PATHS = {
   play: '<path d="m7 4.5 13 7.5-13 7.5z"/>',
   pause: '<path d="M8 5v14M16 5v14"/>',
   download: '<path d="M12 4v11"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4 20h16"/>',
+  gamepad: '<path d="M6 12h4M8 10v4"/><path d="M15 13h.01M18 11h.01"/><path d="M17.32 5H6.68a4 4 0 0 0-3.98 3.6L2 17a2 2 0 0 0 3.6 1.2L8 16h8l2.4 2.2A2 2 0 0 0 22 17l-.7-8.4A4 4 0 0 0 17.32 5z"/>',
   paperclip: '<path d="m20.5 11.5-8.2 8.2a5 5 0 0 1-7-7l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6"/>',
 };
 
@@ -736,7 +737,7 @@ function peopleSkeletonHtml() {
    sessionStorage (per user) so a reload paints before the network.
    Signed media URLs are stripped before caching so hydration always
    re-signs them; presence is repainted after every paint. */
-const VIEW_CACHE_PREFIX = "mamar-tong-view:";
+const VIEW_CACHE_PREFIX = "mamar-tong-view-v2:"; // v2: home gained the game banner
 function cleanHtmlForCache(html) {
   try {
     const doc = new DOMParser().parseFromString(html, "text/html");
@@ -1950,12 +1951,24 @@ function composerHtml() {
 
 /* ---------------- Views: Home, Friends, Search ---------------- */
 
+
+function gameBannerHtml() {
+  return `<a class="game-banner" href="https://mamar-cha-catcher.vercel.app" target="_blank" rel="noopener"
+      aria-label="Play Cha Catcher, the Mamar Tong game">
+    <span class="game-banner-icon">${icon("gamepad")}</span>
+    <span class="game-banner-text"><strong>Cha Catcher</strong>
+      <small>New game! Catch the cha, dodge the chilli.</small></span>
+    <span class="badge game-new-badge">NEW</span>
+    <span class="game-banner-play">Play</span>
+  </a>`;
+}
+
 async function renderHome() {
   const token = renderToken;
   const cached = cachedViewHtml("home");
   // Instant paint: last feed (or skeletons), composer always fresh.
   paintViewHtml(cached || `${pageHeadHtml("Home", "Cha gorom, adda hok chorom — see what your people are sharing.")}
-    ${composerHtml()}<div id="feed">${feedSkeletonHtml()}</div>`);
+    ${gameBannerHtml()}${composerHtml()}<div id="feed">${feedSkeletonHtml()}</div>`);
   const { data, error } = await db
     .from("posts").select("*").order("created_at", { ascending: false }).limit(50);
   if (error) throw error;

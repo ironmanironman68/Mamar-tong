@@ -2984,3 +2984,44 @@ html { scrollbar-gutter: stable; }
   .avatar-photo-img, .avatar-preset-img, .cover-photo-img,
   .post-media-photo img, .message-media-photo img { animation: none; }
 }
+
+/* ---------- Cha Catcher game link ---------- */
+.game-new-badge {
+  background: var(--amber); color: #4a2703; border-color: transparent;
+  font-size: 0.62rem; letter-spacing: 0.08em; min-width: 0; height: 18px;
+}
+.menu-item .game-new-badge { margin-left: 1px; }
+@media (max-width: 1180px) { .menu-item .game-new-badge { display: none; } }
+.game-nav-item .nav-icon { background: var(--amber-soft); color: var(--cha); }
+.game-info-btn { background: linear-gradient(135deg, #fdf0da, #fbe3b8); border-color: #f0d29a; color: #7a3d08; font-weight: 750; }
+.game-banner {
+  display: flex; align-items: center; gap: 12px;
+  margin: 0 0 14px; padding: 13px 15px;
+  border-radius: var(--radius); text-decoration: none;
+  color: #fff7e8;
+  background: linear-gradient(120deg, #7a3b12, #b85c14 55%, #0e7a4f 130%);
+  box-shadow: 0 10px 26px rgba(122, 59, 18, 0.30);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.game-banner:hover { transform: translateY(-1px); box-shadow: 0 14px 30px rgba(122, 59, 18, 0.36); }
+.game-banner:active { transform: scale(0.99); }
+.game-banner-icon {
+  flex: 0 0 auto; width: 46px; height: 46px; border-radius: 14px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(255, 255, 255, 0.16); color: #ffd166;
+}
+.game-banner-icon .icon { width: 27px; height: 27px; }
+.game-banner-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.game-banner-text strong { font-size: 1.06rem; }
+.game-banner-text small { color: #ffe3b3; font-size: 0.86rem; }
+.game-banner-play {
+  flex: 0 0 auto; font-weight: 850; color: #4a2703;
+  background: linear-gradient(145deg, #ffd166, #f2a541);
+  padding: 9px 18px; border-radius: 999px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
+}
+@media (max-width: 420px) {
+  .game-banner { gap: 10px; padding: 12px; }
+  .game-banner-text small { font-size: 0.8rem; }
+  .game-banner-play { padding: 8px 14px; }
+}
