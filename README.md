@@ -310,6 +310,24 @@ supabase/functions/username-login/index.ts
 - **Who reacted:** tap the reaction summary on any post to see everyone
   who reacted, with All + per-reaction tabs. Tap a person to open
   their profile.
+- **Comment replies & comment reactions:** every comment has a
+  **Reply** button — replies thread under the comment (replying to a
+  reply joins the same thread and mentions that person, like
+  Facebook), long threads collapse behind "View N more replies", and
+  you can edit or delete your own comments and replies. Comments and
+  replies also have a **Like** button with the same long-press/hover
+  reaction picker as posts (👍 ❤️ 😆 😮 😢 😡); tap the reaction
+  count on a comment to see who reacted, with All + per-reaction
+  tabs. Replying notifies the comment's author (and the person you
+  answered); reacting notifies the comment's author. Tapping such a
+  notification opens the post with the comment highlighted.
+- **Comment replies database update:** existing installs need one
+  more one-time migration — run
+  `supabase/migrations/20261227_comment_replies_reactions.sql` once
+  in Supabase → **SQL Editor** → **Run** (safe to re-run, and safe
+  in either order with the website update). Fresh installs get it
+  from `supabase/schema.sql` automatically. Until it is run, plain
+  comments keep working and reply/react buttons stay hidden.
 - **Chat reactions & swipe to reply:** long-press a chat message (or use
   the hover buttons on desktop) to react with ❤️ 😆 😮 😢 😡 👍; tap the
   same reaction again to remove it, and tap the reaction pill on a bubble

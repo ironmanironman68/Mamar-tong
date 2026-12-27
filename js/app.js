@@ -60,6 +60,11 @@ let inboxSearchSeq = 0;
 let currentReactionRows = [];  // reactors modal cache
 let currentReactionProfiles = new Map();
 let currentReactionPostId = "";
+let currentReactionKind = "post"; // "post" | "comment" (who-reacted modal)
+let commentRepliesAvailable = true;   // feature-detected (pre-migration)
+let commentReactionsAvailable = true; // feature-detected (pre-migration)
+const expandedCommentThreads = new Set(); // parent comment ids
+let highlightCommentId = ""; // from a notification deep link
 const deliveredMarkedAt = new Map();
 let renderToken = 0;          // increments per navigation; stale renders bail
 let hasPaintedView = false;   // first paint gets no enter animation
@@ -1751,6 +1756,7 @@ function reactionModalHtml(tab = "all") {
         ${label} <span class="reaction-tab-count">${counts[key] || 0}</span></button>`).join("");
   const rows = currentReactionRows.filter((r) => tab === "all" || r.reaction === tab);
   const labelFor = (key) => (REACTIONS.find(([k]) => k === key) || [])[2] || key;
+  const noun = currentReactionKind === "comment" ? "comment" : "post";
   const list = rows.length ? rows.map((row) => {
     const profile = currentReactionProfiles.get(row.user_id);
     const name = profile ? profile.display_name : "Former member";
@@ -1770,7 +1776,7 @@ function reactionModalHtml(tab = "all") {
   }).join("") : `<div class="empty-state reactor-empty">
       <span class="empty-icon" aria-hidden="true">${icon("heart", "icon icon-lg")}</span>
       <h2>No reactions yet</h2>
-      <p>${tab === "all" ? "Be the first to react to this post." : "Nobody has reacted this way yet."}</p>
+      <p>${tab === "all" ? `Be the first to react to this ${noun}.` : "Nobody has reacted this way yet."}</p>
     </div>`;
   return `<h2>Reactions</h2>
     <div class="reaction-tabs" role="group" aria-label="Filter reactions">${tabs}</div>
@@ -1781,6 +1787,7 @@ function reactionModalHtml(tab = "all") {
 }
 
 async function openReactionsModal(postId) {
+  currentReactionKind = "post";
   currentReactionPostId = postId;
   openModal(`<h2>Reactions</h2>${loadingHtml("Loading reactions…")}`);
   const { data, error } = await db
@@ -1790,6 +1797,29 @@ async function openReactionsModal(postId) {
   currentReactionRows = data || [];
   currentReactionProfiles = await fetchProfiles(currentReactionRows.map((r) => r.user_id));
   if (currentReactionPostId !== postId) return;
+  openModal(reactionModalHtml("all"));
+}
+
+/* Who reacted to a comment/reply: same modal, comment_reactions rows. */
+async function openCommentReactionsModal(commentId) {
+  currentReactionKind = "comment";
+  currentReactionPostId = commentId;
+  openModal(`<h2>Reactions</h2>${loadingHtml("Loading reactions…")}`);
+  const { data, error } = await db
+    .from("comment_reactions").select("*").eq("comment_id", commentId)
+    .order("created_at", { ascending: false }).limit(500);
+  if (error) {
+    if (isMissingCommentUpgrade(error)) {
+      commentReactionsAvailable = false;
+      closeModal();
+      toast("Comment reactions are not set up yet — the owner needs to run the comment replies update in Supabase.", true);
+      return;
+    }
+    throw error;
+  }
+  currentReactionRows = data || [];
+  currentReactionProfiles = await fetchProfiles(currentReactionRows.map((r) => r.user_id));
+  if (currentReactionPostId !== commentId) return;
   openModal(reactionModalHtml("all"));
 }
 
@@ -1986,7 +2016,9 @@ function notificationText(notification, actor) {
     case "friend_request": return `${name} sent you a friend request.`;
     case "friend_accepted": return `${name} accepted your friend request.`;
     case "comment": return `${name} commented on your post.`;
+    case "comment_reply": return `${name} replied to your comment.`;
     case "reaction": return `${name} reacted to your post.`;
+    case "comment_reaction": return `${name} reacted to your comment.`;
     case "message": return `${name} sent you a message.`;
     default: return `${name} did something on Mamar Tong.`;
   }
@@ -2025,6 +2057,7 @@ async function renderNotifications() {
             data-id="${esc(n.id)}" data-type="${esc(n.type)}"
             data-actor="${esc(n.actor_id || "")}"
             data-conversation="${esc(n.conversation_id || "")}"
+            data-comment="${esc(n.comment_id || "")}"
             data-post="${esc(n.post_id || "")}">Open</button>
         </div>`;
       }).join("")}
@@ -2034,7 +2067,7 @@ async function renderNotifications() {
   rememberViewHtml("notifications", viewEl.innerHTML);
 }
 
-async function renderSinglePost(postId) {
+async function renderSinglePost(postId, commentId = "") {
   viewEl.innerHTML = `${pageHeadHtml("Post", "A post on Mamar Tong.")}${loadingHtml("Loading post…")}`;
   const { data, error } = await db.from("posts").select("*").eq("id", postId).maybeSingle();
   if (error) throw error;
@@ -2042,6 +2075,14 @@ async function renderSinglePost(postId) {
   viewEl.innerHTML = `${pageHeadHtml("Post", "A post on Mamar Tong.")}
     ${data ? await postsListHtml([data], "")
            : emptyHtml("lock", "This post is not available to you. It may be friends-only or deleted.")}`;
+  if (data && commentId) {
+    highlightCommentId = commentId;
+    const box = document.getElementById(`comments-${postId}`);
+    if (box) {
+      box.hidden = false;
+      await loadComments(postId);
+    }
+  }
 }
 
 /* ---------------- Views: Profile ---------------- */
@@ -4228,7 +4269,7 @@ const RENDERERS = {
   notifications: renderNotifications,
   profile: renderProfile,
   "edit-profile": async () => renderEditProfile(),
-  post: (params) => renderSinglePost(params.id),
+  post: (params) => renderSinglePost(params.id, params.comment || ""),
   admin: renderAdmin,
   "not-found": async () => renderNotFound(),
 };
@@ -4252,7 +4293,8 @@ function routePathFor(viewName, params = {}) {
     }
     case "edit-profile": return "#/edit-profile";
     case "admin": return "#/admin";
-    case "post": return `#/post/${encodeURIComponent(params.id || "")}`;
+    case "post": return `#/post/${encodeURIComponent(params.id || "")}` +
+      (params.comment ? `?comment=${encodeURIComponent(params.comment)}` : "");
     default: return `#/${viewName}`;
   }
 }
@@ -4290,10 +4332,13 @@ function parseRoute(hash = window.location.hash) {
         : { view: "profile", params: {}, path: "#/profile" };
     case "edit-profile": return { view: "edit-profile", params: {}, path: "#/edit-profile" };
     case "admin": return { view: "admin", params: {}, path: "#/admin" };
-    case "post":
+    case "post": {
+      const comment = query.get("comment") || "";
       return arg
-        ? { view: "post", params: { id: arg }, path: routePathFor("post", { id: arg }) }
+        ? { view: "post", params: { id: arg, comment },
+            path: routePathFor("post", { id: arg, comment }) }
         : { view: "not-found", params: {}, path: raw };
+    }
     default:
       return { view: "not-found", params: {}, path: raw };
   }
@@ -4632,39 +4677,293 @@ async function init() {
 
 /* ---------------- Comments & sharing ---------------- */
 
+/* ---------------- Comments: threads + reactions ----------------
+   Replies are one level deep (Facebook-style): replying to a reply
+   attaches to the top-level parent and mentions the person answered.
+   Comment reactions reuse the post-reaction picker pattern. Both are
+   feature-detected so plain comments keep working pre-migration. */
+
+function isMissingCommentUpgrade(error) {
+  const msg = (error && error.message) || String(error || "");
+  return /comment_reactions|parent_id|reply_to_user_id|comment_id|schema cache|Could not find the (table|column)/i.test(msg);
+}
+
+function commentUpgradeToast(feature) {
+  toast(`${feature} is not set up yet — the owner needs to run the comment replies update in Supabase.`, true);
+}
+
+function commentContentHtml(content) {
+  return esc(content).replace(/@([a-z0-9_]{2,30})/gi,
+    '<span class="mention">@$1</span>');
+}
+
+function commentReactionSummaryHtml(commentId, counts) {
+  const total = REACTIONS.reduce((sum, [key]) => sum + (counts[key] || 0), 0);
+  if (!total) return "";
+  const chips = REACTIONS.filter(([key]) => counts[key])
+    .sort((a, b) => (counts[b[0]] || 0) - (counts[a[0]] || 0)).slice(0, 3)
+    .map(([key, emoji, label]) => `<span class="reaction-chip reaction-${key}" title="${label}"><span class="reaction-emoji" aria-hidden="true">${emoji}</span><span>${counts[key]}</span></span>`)
+    .join("");
+  return `<button type="button" class="reaction-counts comment-reaction-counts"
+      data-action="view-comment-reactions" data-id="${esc(commentId)}"
+      aria-label="See who reacted (${total})" title="See who reacted">${chips}<span class="reaction-total">${total}</span></button>`;
+}
+
+function commentReactButtonHtml(comment, myReaction) {
+  const [, emoji, label] = reactionMeta(myReaction || "like");
+  return `<span class="react-wrap comment-react-wrap">
+    <button type="button" class="comment-action-btn react-btn comment-react-btn ${myReaction ? `active reacted-${myReaction}` : ""}"
+      data-action="comment-react" data-id="${esc(comment.id)}"
+      data-post="${esc(comment.post_id)}" data-my-reaction="${esc(myReaction || "")}"
+      aria-haspopup="menu" aria-expanded="false" aria-pressed="${Boolean(myReaction)}"
+      aria-label="${myReaction ? `You reacted ${label}. Tap to remove, long-press or hover for more reactions` : "Like this comment. Long-press or hover for more reactions"}">
+      ${myReaction ? `<span class="react-btn-emoji" aria-hidden="true">${emoji}</span>` : icon("thumb", "icon icon-xs")}
+      <span class="react-btn-label">${myReaction ? label : "Like"}</span>
+    </button>
+    <span class="react-picker comment-react-picker" role="menu" aria-label="Choose a reaction">
+      ${REACTIONS.map(([key, e, l]) => `<button type="button" role="menuitemradio"
+        class="react-choice ${myReaction === key ? "active" : ""}" data-action="comment-react-pick"
+        data-id="${esc(comment.id)}" data-post="${esc(comment.post_id)}"
+        data-reaction="${key}" data-label="${l}"
+        aria-checked="${myReaction === key}" aria-label="${l}" title="${l}">
+        <span class="react-choice-emoji" aria-hidden="true">${e}</span>
+        <span class="react-choice-label">${l}</span>
+      </button>`).join("")}
+    </span>
+  </span>`;
+}
+
+function renderCommentReactButton(btn, myReaction) {
+  const [, emoji, label] = reactionMeta(myReaction || "like");
+  btn.dataset.myReaction = myReaction || "";
+  btn.className = `comment-action-btn react-btn comment-react-btn ${myReaction ? `active reacted-${myReaction}` : ""}`;
+  btn.setAttribute("aria-pressed", String(Boolean(myReaction)));
+  btn.setAttribute("aria-label", myReaction
+    ? `You reacted ${label}. Tap to remove, long-press or hover for more reactions`
+    : "Like this comment. Long-press or hover for more reactions");
+  btn.innerHTML = `${myReaction
+    ? `<span class="react-btn-emoji" aria-hidden="true">${emoji}</span>`
+    : icon("thumb", "icon icon-xs")}<span class="react-btn-label">${myReaction ? label : "Like"}</span>`;
+  const wrap = btn.closest(".react-wrap");
+  if (wrap) wrap.querySelectorAll(".react-choice").forEach((choice) => {
+    const active = choice.dataset.reaction === myReaction;
+    choice.classList.toggle("active", active);
+    choice.setAttribute("aria-checked", String(active));
+  });
+}
+
+function updateCommentReactionSummary(commentEl, previous, next) {
+  if (!commentEl) return;
+  let counts = {};
+  try { counts = JSON.parse(commentEl.dataset.reactionCounts || "{}"); } catch { counts = {}; }
+  if (previous) counts[previous] = Math.max(0, (counts[previous] || 0) - 1);
+  if (next) counts[next] = (counts[next] || 0) + 1;
+  commentEl.dataset.reactionCounts = JSON.stringify(counts);
+  const slot = commentEl.querySelector(":scope > .comment-main .comment-reaction-slot");
+  if (slot) slot.innerHTML = commentReactionSummaryHtml(commentEl.dataset.commentId, counts);
+}
+
+async function setCommentReaction(btn, commentId, next) {
+  const previous = btn.dataset.myReaction || null;
+  if (previous === next) next = null;
+  const commentEl = btn.closest("[data-comment-id]");
+  renderCommentReactButton(btn, next);
+  updateCommentReactionSummary(commentEl, previous, next);
+  closePostReactionPickers();
+  try {
+    if (!next) {
+      const { error } = await db.from("comment_reactions").delete()
+        .eq("comment_id", commentId).eq("user_id", currentUser.id);
+      if (error) throw error;
+    } else {
+      const { error } = await db.from("comment_reactions").upsert(
+        { comment_id: commentId, user_id: currentUser.id, reaction: next },
+        { onConflict: "comment_id,user_id" });
+      if (error) throw error;
+    }
+  } catch (error) {
+    renderCommentReactButton(btn, previous);
+    updateCommentReactionSummary(commentEl, next, previous);
+    if (isMissingCommentUpgrade(error)) {
+      commentReactionsAvailable = false;
+      commentUpgradeToast("Comment reactions");
+    } else {
+      toast(friendlyError(error), true);
+    }
+  }
+}
+
+function commentHtml(comment, author, reactionInfo, isReply) {
+  const counts = reactionInfo ? reactionInfo.counts : {};
+  const myReaction = reactionInfo ? reactionInfo.mine : null;
+  const mine = comment.author_id === currentUser.id;
+  const name = author ? author.display_name : "Former member";
+  return `<div class="comment ${isReply ? "comment-reply" : ""}" data-comment-id="${esc(comment.id)}"
+      data-reaction-counts="${esc(JSON.stringify(counts))}">
+    ${avatarHtml(author, "sm")}
+    <div class="comment-main">
+      <div class="comment-body">
+        <strong class="truncate-inline" title="${esc(name)}">${esc(name)}</strong>
+        <span class="post-meta">@${esc(author ? author.username : "unknown")} · ${esc(timeAgo(comment.created_at))}</span>
+        <div class="comment-content">${commentContentHtml(comment.content)}</div>
+      </div>
+      <div class="comment-actions">
+        ${commentReactionsAvailable ? commentReactButtonHtml(comment, myReaction) : ""}
+        ${commentRepliesAvailable ? `<button type="button" class="comment-action-btn"
+            data-action="reply-comment" data-id="${esc(comment.id)}"
+            data-post="${esc(comment.post_id)}"
+            data-parent="${esc(comment.parent_id || comment.id)}"
+            data-author="${esc(comment.author_id)}"
+            data-username="${esc(author ? author.username : "")}">
+            ${icon("reply", "icon icon-xs")} Reply</button>` : ""}
+        <span class="comment-reaction-slot">${commentReactionSummaryHtml(comment.id, counts)}</span>
+        ${mine
+          ? `${commentRepliesAvailable ? `<button type="button" class="comment-action-btn" data-action="edit-comment"
+               data-id="${esc(comment.id)}" data-post="${esc(comment.post_id)}"
+               aria-label="Edit comment" title="Edit comment">${icon("edit", "icon icon-xs")} Edit</button>` : ""}
+             <button type="button" class="comment-action-btn" data-action="delete-comment"
+               data-id="${esc(comment.id)}" data-post="${esc(comment.post_id)}"
+               aria-label="Delete comment" title="Delete comment">${icon("trash", "icon icon-xs")} Delete</button>`
+          : `<button type="button" class="comment-action-btn" data-action="report-comment"
+               data-id="${esc(comment.post_id)}" data-author="${esc(comment.author_id)}"
+               aria-label="Report this comment" title="Report this comment">${icon("flag", "icon icon-xs")} Report</button>`}
+      </div>
+      <div class="comment-edit-slot"></div>
+    </div>
+  </div>`;
+}
+
+function replyComposerHtml(postId, parentId, replyToUserId, username) {
+  const mention = username && replyToUserId !== currentUser.id
+    ? `@${username} ` : "";
+  return `<form class="comment-form comment-reply-form" data-post="${esc(postId)}"
+      data-parent="${esc(parentId)}" data-reply-to="${esc(replyToUserId || "")}">
+    ${avatarHtml(currentProfile, "sm")}
+    <label class="visually-hidden" for="reply-input-${esc(parentId)}">Write a reply</label>
+    <textarea id="reply-input-${esc(parentId)}" class="auto-grow comment-input"
+      rows="1" data-max-height="140" maxlength="2000" autocomplete="off"
+      enterkeyhint="send"
+      placeholder="${username ? `Reply to @${esc(username)}…` : "Write a reply…"}">${esc(mention)}</textarea>
+    <button type="submit" class="btn btn-small btn-primary">${icon("send", "icon icon-xs")} Reply</button>
+    <button type="button" class="btn btn-small btn-ghost" data-action="cancel-reply"
+      data-parent="${esc(parentId)}">Cancel</button>
+  </form>`;
+}
+
 async function loadComments(postId) {
   const box = document.getElementById(`comments-${postId}`);
   if (!box) return;
   box.innerHTML = loadingHtml("Loading comments…");
-  const { data, error } = await db
-    .from("comments").select("*").eq("post_id", postId)
-    .order("created_at", { ascending: true }).limit(200);
-  if (error) throw error;
-  const profiles = await fetchProfiles((data || []).map((c) => c.author_id));
+  let data = null;
+  if (commentRepliesAvailable) {
+    const res = await db.from("comments")
+      .select("id, post_id, author_id, content, created_at, parent_id, reply_to_user_id")
+      .eq("post_id", postId)
+      .order("created_at", { ascending: true }).limit(500);
+    if (res.error && isMissingCommentUpgrade(res.error)) {
+      commentRepliesAvailable = false;
+      commentReactionsAvailable = false;
+    } else if (res.error) {
+      throw res.error;
+    } else {
+      data = res.data;
+    }
+  }
+  if (!data) {
+    const res = await db.from("comments")
+      .select("id, post_id, author_id, content, created_at")
+      .eq("post_id", postId)
+      .order("created_at", { ascending: true }).limit(500);
+    if (res.error) throw res.error;
+    data = (res.data || []).map((c) => ({ ...c, parent_id: null }));
+  }
+  const comments = data || [];
+
+  // Comment reactions (counts + mine), feature-detected.
+  const reactionInfo = new Map();
+  if (commentReactionsAvailable && comments.length) {
+    const res = await db.from("comment_reactions")
+      .select("comment_id, user_id, reaction")
+      .in("comment_id", comments.map((c) => c.id)).limit(2000);
+    if (res.error && isMissingCommentUpgrade(res.error)) {
+      commentReactionsAvailable = false;
+    } else if (res.error) {
+      throw res.error;
+    } else {
+      (res.data || []).forEach((r) => {
+        if (!reactionInfo.has(r.comment_id)) {
+          reactionInfo.set(r.comment_id, { counts: {}, mine: null });
+        }
+        const info = reactionInfo.get(r.comment_id);
+        info.counts[r.reaction] = (info.counts[r.reaction] || 0) + 1;
+        if (r.user_id === currentUser.id) info.mine = r.reaction;
+      });
+    }
+  }
+
+  const profiles = await fetchProfiles(comments.map((c) => c.author_id));
+  const byId = new Map(comments.map((c) => [c.id, c]));
+  const repliesByParent = new Map();
+  const topLevel = [];
+  comments.forEach((c) => {
+    if (c.parent_id && byId.has(c.parent_id)) {
+      if (!repliesByParent.has(c.parent_id)) repliesByParent.set(c.parent_id, []);
+      repliesByParent.get(c.parent_id).push(c);
+    } else {
+      topLevel.push(c);
+    }
+  });
+
+  // A highlighted reply must be visible, not collapsed away.
+  if (highlightCommentId && byId.has(highlightCommentId)) {
+    const hl = byId.get(highlightCommentId);
+    if (hl.parent_id) expandedCommentThreads.add(hl.parent_id);
+  }
+
+  const threadHtml = (comment) => {
+    const replies = repliesByParent.get(comment.id) || [];
+    const expanded = expandedCommentThreads.has(comment.id);
+    const visible = expanded || replies.length <= 3
+      ? replies : replies.slice(0, 2);
+    const hiddenCount = replies.length - visible.length;
+    return `<div class="comment-thread" data-thread="${esc(comment.id)}">
+      ${commentHtml(comment, profiles.get(comment.author_id),
+                    reactionInfo.get(comment.id), false)}
+      ${replies.length ? `<div class="comment-replies">
+        ${visible.map((r) => commentHtml(r, profiles.get(r.author_id),
+                                          reactionInfo.get(r.id), true)).join("")}
+        ${hiddenCount ? `<button type="button" class="comment-action-btn view-replies-btn"
+            data-action="toggle-replies" data-id="${esc(comment.id)}">
+            ${icon("comment", "icon icon-xs")} View ${hiddenCount} more ${hiddenCount === 1 ? "reply" : "replies"}</button>`
+          : replies.length > 3 ? `<button type="button" class="comment-action-btn view-replies-btn"
+            data-action="toggle-replies" data-id="${esc(comment.id)}">Hide replies</button>` : ""}
+      </div>` : ""}
+      <div class="reply-composer-slot" id="reply-slot-${esc(comment.id)}"></div>
+    </div>`;
+  };
+
   box.innerHTML = `
-    ${(data || []).map((comment) => {
-      const author = profiles.get(comment.author_id);
-      return `<div class="comment">
-        ${avatarHtml(author, "sm")}
-        <div class="comment-body">
-          <strong class="truncate-inline" title="${esc(author ? author.display_name : "Former member")}">${esc(author ? author.display_name : "Former member")}</strong>
-          <span class="post-meta">@${esc(author ? author.username : "unknown")} · ${esc(timeAgo(comment.created_at))}</span>
-          <div class="comment-content">${esc(comment.content)}</div>
-        </div>
-        ${comment.author_id === currentUser.id
-          ? `<button type="button" class="btn btn-small btn-ghost btn-icon-only" data-action="delete-comment"
-               data-id="${esc(comment.id)}" data-post="${esc(postId)}"
-               aria-label="Delete comment" title="Delete comment">${icon("trash", "icon icon-sm")}</button>`
-          : ""}
-      </div>`;
-    }).join("") || `<p class="post-meta">No comments yet. Be the first.</p>`}
+    ${topLevel.map(threadHtml).join("") ||
+      `<p class="post-meta">No comments yet. Be the first.</p>`}
     <form class="comment-form" data-post="${esc(postId)}">
+      ${avatarHtml(currentProfile, "sm")}
       <label class="visually-hidden" for="comment-input-${esc(postId)}">Write a comment</label>
       <textarea id="comment-input-${esc(postId)}" class="auto-grow comment-input" rows="1"
         data-max-height="140" maxlength="2000"
         placeholder="Write a comment…" autocomplete="off" enterkeyhint="send"></textarea>
       <button type="submit" class="btn btn-small btn-primary">${icon("send", "icon icon-sm")} Comment</button>
     </form>`;
+
+  if (highlightCommentId) {
+    const el = box.querySelector(
+      `[data-comment-id="${CSS.escape(highlightCommentId)}"]`);
+    if (el) {
+      el.classList.add("comment-highlight");
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      setTimeout(() => el.classList.remove("comment-highlight"), 2600);
+    }
+    highlightCommentId = "";
+  }
 }
 
 function openShareModal(postId, originalVisibility) {
@@ -4965,11 +5264,113 @@ document.addEventListener("click", async (event) => {
       }
 
       case "delete-comment": {
+        const thread = btn.closest(".comment-thread");
+        const replyCount = thread
+          ? thread.querySelectorAll(".comment-reply").length : 0;
+        const isParent = btn.closest(".comment") &&
+          !btn.closest(".comment").classList.contains("comment-reply");
+        if (isParent && replyCount) {
+          const ok = await confirmModal("Delete comment?",
+            "Its replies will be deleted too.", "Delete");
+          if (!ok) break;
+        }
         const { error } = await db.from("comments").delete().eq("id", id);
         if (error) throw error;
         await loadComments(btn.dataset.post);
         break;
       }
+
+      case "comment-react": {
+        const current = btn.dataset.myReaction || null;
+        await setCommentReaction(btn, id, current || "like");
+        break;
+      }
+
+      case "comment-react-pick": {
+        const mainBtn = btn.closest(".react-wrap").querySelector(".comment-react-btn");
+        await setCommentReaction(mainBtn, id, btn.dataset.reaction);
+        break;
+      }
+
+      case "view-comment-reactions":
+        await openCommentReactionsModal(id);
+        break;
+
+      case "reply-comment": {
+        if (!commentRepliesAvailable) { commentUpgradeToast("Comment replies"); break; }
+        const parentId = btn.dataset.parent || id;
+        expandedCommentThreads.add(parentId);
+        const slot = document.getElementById(`reply-slot-${parentId}`);
+        if (!slot) break;
+        // If replies were collapsed, re-render expanded first.
+        const thread = btn.closest(".comment-thread");
+        if (thread && thread.querySelector(".view-replies-btn") &&
+            !slot.innerHTML) {
+          await loadComments(btn.dataset.post);
+        }
+        const freshSlot = document.getElementById(`reply-slot-${parentId}`);
+        if (!freshSlot) break;
+        freshSlot.innerHTML = replyComposerHtml(
+          btn.dataset.post, parentId, btn.dataset.author,
+          btn.dataset.username || "");
+        const input = freshSlot.querySelector("textarea");
+        if (input) {
+          autoGrow(input);
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+          input.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+        break;
+      }
+
+      case "cancel-reply": {
+        const slot = document.getElementById(`reply-slot-${btn.dataset.parent}`);
+        if (slot) slot.innerHTML = "";
+        break;
+      }
+
+      case "toggle-replies": {
+        if (expandedCommentThreads.has(id)) expandedCommentThreads.delete(id);
+        else expandedCommentThreads.add(id);
+        const box = btn.closest(".comments");
+        const postId = box ? box.id.replace("comments-", "") : "";
+        if (postId) await loadComments(postId);
+        break;
+      }
+
+      case "edit-comment": {
+        const commentEl = btn.closest("[data-comment-id]");
+        const slot = commentEl
+          ? commentEl.querySelector(".comment-edit-slot") : null;
+        const contentEl = commentEl
+          ? commentEl.querySelector(".comment-content") : null;
+        if (!slot || !contentEl) break;
+        slot.innerHTML = `<form class="comment-form comment-edit-form"
+            data-post="${esc(btn.dataset.post)}" data-id="${esc(id)}">
+          <label class="visually-hidden" for="edit-comment-${esc(id)}">Edit comment</label>
+          <textarea id="edit-comment-${esc(id)}" class="auto-grow comment-input"
+            rows="1" data-max-height="140" maxlength="2000"
+            autocomplete="off" enterkeyhint="send">${esc(contentEl.textContent)}</textarea>
+          <button type="submit" class="btn btn-small btn-primary">${icon("check", "icon icon-xs")} Save</button>
+          <button type="button" class="btn btn-small btn-ghost"
+            data-action="cancel-edit-comment">Cancel</button>
+        </form>`;
+        const input = slot.querySelector("textarea");
+        if (input) { autoGrow(input); input.focus(); }
+        break;
+      }
+
+      case "cancel-edit-comment": {
+        const slot = btn.closest(".comment-edit-slot");
+        if (slot) slot.innerHTML = "";
+        break;
+      }
+
+      case "report-comment":
+        openReportModal({
+          postId: id, userId: btn.dataset.author || "", label: "this comment",
+        });
+        break;
 
       case "share-post":
         openShareModal(id, btn.dataset.visibility);
@@ -5326,8 +5727,11 @@ document.addEventListener("click", async (event) => {
         const type = btn.dataset.type;
         if (type === "message" && btn.dataset.conversation) {
           navigate("chat", { id: btn.dataset.conversation });
-        } else if ((type === "comment" || type === "reaction") && btn.dataset.post) {
-          navigate("post", { id: btn.dataset.post });
+        } else if ((type === "comment" || type === "comment_reply" ||
+                    type === "reaction" || type === "comment_reaction") &&
+                   btn.dataset.post) {
+          navigate("post", { id: btn.dataset.post,
+                             comment: btn.dataset.comment || "" });
         } else if (type === "friend_request") {
           navigate("friends");
         } else if (btn.dataset.actor) {
@@ -5855,17 +6259,52 @@ document.addEventListener("submit", async (event) => {
       navigate("home");
     }
 
-    else if (form.classList.contains("comment-form")) {
+    else if (form.classList.contains("comment-edit-form")) {
       event.preventDefault();
       const postId = form.dataset.post;
       const input = form.querySelector("textarea");
       const content = input.value.trim();
       if (!content) return;
       setBusy(true);
-      const { error } = await db.from("comments").insert({
-        post_id: postId, author_id: currentUser.id, content,
-      });
-      if (error) throw error;
+      const { error } = await db.from("comments")
+        .update({ content }).eq("id", form.dataset.id);
+      if (error) {
+        if (isMissingCommentUpgrade(error) ||
+            /permission denied|row-level security/i.test(error.message || "")) {
+          commentUpgradeToast("Editing comments");
+          return;
+        }
+        throw error;
+      }
+      toast("Comment updated.");
+      await loadComments(postId);
+    }
+
+    else if (form.classList.contains("comment-form")) {
+      event.preventDefault();
+      const postId = form.dataset.post;
+      const input = form.querySelector("textarea");
+      const content = input.value.trim();
+      if (!content) return;
+      const isReply = form.classList.contains("comment-reply-form");
+      setBusy(true);
+      const payload = { post_id: postId, author_id: currentUser.id, content };
+      if (isReply) {
+        payload.parent_id = form.dataset.parent;
+        if (form.dataset.replyTo) payload.reply_to_user_id = form.dataset.replyTo;
+        expandedCommentThreads.add(form.dataset.parent);
+      }
+      const { error } = await db.from("comments").insert(payload);
+      if (error) {
+        if (isReply && isMissingCommentUpgrade(error)) {
+          commentRepliesAvailable = false;
+          commentReactionsAvailable = false;
+          commentUpgradeToast("Comment replies");
+          await loadComments(postId);
+          return;
+        }
+        throw error;
+      }
       await loadComments(postId);
     }
 
