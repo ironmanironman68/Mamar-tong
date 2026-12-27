@@ -1729,7 +1729,14 @@ body[data-page="admin"] .info-column { display: none !important; }
   -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none;
 }
-.message.has-reactions { margin-bottom: 12px; }
+/* The reaction pill hangs 12px below the bubble (bottom: -12px), and the
+   time/status row (.message-meta) lives inside .message under the bubble,
+   so the reserved space must sit between bubble-wrap and meta — margin
+   below the whole message left the pill covering the timestamp. 14px here
+   + meta's 4px margin-top clears the pill's 12px overhang with room to
+   spare; with no meta row it simply spaces the next message. Only applied
+   when reactions exist, so unreacted messages keep their tight spacing. */
+.message.has-reactions .message-bubble-wrap { margin-bottom: 14px; }
 .message-actions {
   position: absolute; top: 50%; transform: translateY(-50%);
   display: none; gap: 4px; z-index: 3;
