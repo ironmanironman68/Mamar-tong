@@ -3025,3 +3025,14 @@ html { scrollbar-gutter: stable; }
   .game-banner-text small { font-size: 0.8rem; }
   .game-banner-play { padding: 8px 14px; }
 }
+
+/* Four admin tabs (incl. Cha Catcher) must fit a phone */
+.admin-tab > span:not(.admin-tab-count):not(.admin-tab-badge) {
+  overflow: hidden; text-overflow: ellipsis;
+}
+.admin-game-delete { flex: 0 0 auto; color: var(--danger); }
+@media (max-width: 480px) {
+  .admin-tab { font-size: 0.84rem; padding: 8px 4px; gap: 4px; }
+  .admin-tab .icon { width: 16px; height: 16px; }
+  .admin-tab-count { padding: 0 6px; font-size: 0.72rem; }
+}

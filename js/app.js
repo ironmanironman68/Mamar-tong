@@ -1963,12 +1963,42 @@ function gameBannerHtml() {
   </a>`;
 }
 
-async function renderHome() {
+
+function prefillScorePost(share) {
+  const box = document.getElementById("composer-text");
+  if (!box) return;
+  const bits = [];
+  if (share.rank) bits.push(`🏆 All-time rank #${share.rank}`);
+  if (share.level) bits.push(`Level ${share.level}`);
+  if (share.caught) bits.push(`Caught ${share.caught}`);
+  if (share.combo) bits.push(`Best combo ×${share.combo}`);
+  if (share.difficulty) {
+    bits.push(share.difficulty[0].toUpperCase() + share.difficulty.slice(1));
+  }
+  box.value =
+    `🍵 Cha Catcher-এ আমার score: ${share.score}! 🎮\n` +
+    (bits.length ? `${bits.join(" · ")}\n` : "") +
+    `কে আমাকে beat করতে পারবে? Home page-এর banner থেকে খেলো, অথবা direct: mamar-cha-catcher.vercel.app\n` +
+    `Cha gorom, adda hok chorom ☕`;
+  autoGrow(box);
+  // Consume the deep link so a refresh does not refill the composer.
+  history.replaceState(null, "", "#/home");
+  currentRoutePath = "#/home";
+  const composer = box.closest(".composer");
+  if (composer) composer.scrollIntoView({ behavior: "smooth", block: "center" });
+  setTimeout(() => box.focus({ preventScroll: true }), 350);
+  toast("Your Cha Catcher score is ready — tap Post to share it 🍵");
+}
+
+async function renderHome(params = {}) {
   const token = renderToken;
   const cached = cachedViewHtml("home");
   // Instant paint: last feed (or skeletons), composer always fresh.
   paintViewHtml(cached || `${pageHeadHtml("Home", "Cha gorom, adda hok chorom — see what your people are sharing.")}
     ${gameBannerHtml()}${composerHtml()}<div id="feed">${feedSkeletonHtml()}</div>`);
+  if (params.shareScore && params.shareScore.score > 0) {
+    prefillScorePost(params.shareScore);
+  }
   const { data, error } = await db
     .from("posts").select("*").order("created_at", { ascending: false }).limit(50);
   if (error) throw error;
@@ -3694,9 +3724,9 @@ async function renderChat(params = {}) {
    normal member calling them directly gets "Admins only" and no data.
    No emails are ever shown. */
 
-let adminTab = "overview";        // overview | users | reports
+let adminTab = "overview";        // overview | users | reports | game
 let adminReportFilter = "open";   // open | resolved | dismissed | all
-let adminData = null;             // { overview, users, reports }
+let adminData = null;             // { overview, users, reports, game }
 let adminLoading = false;
 let adminUpdatedAt = null;        // Date of last successful load
 let adminUserQuery = "";          // users tab search text
@@ -3721,18 +3751,23 @@ async function loadAdminData() {
   // Reports are loaded once with "all" (newest 100) so the filter chips
   // can show real counts and switching filters is instant. The RPC and
   // its admin check are unchanged.
-  const [overview, users, reports] = await Promise.all([
+  const [overview, users, reports, game] = await Promise.all([
     db.rpc("admin_overview"),
     db.rpc("admin_list_users"),
     db.rpc("admin_list_reports", { status_filter: "all" }),
+    db.rpc("admin_game_overview"),
   ]);
   if (overview.error) throw overview.error;
   if (users.error) throw users.error;
   if (reports.error) throw reports.error;
+  // Game dashboard is newer than the rest: if its migration has not run
+  // yet, the tab shows a setup note instead of breaking the dashboard.
   adminData = {
     overview: overview.data || {},
     users: users.data || [],
     reports: reports.data || [],
+    game: game.error ? null : (game.data || {}),
+    gameError: game.error ? friendlyError(game.error) : "",
   };
   adminUpdatedAt = new Date();
   return adminData;
@@ -3748,7 +3783,7 @@ function adminHeadHtml() {
     <span class="admin-head-icon" aria-hidden="true">${icon("shield")}</span>
     <div class="admin-head-text">
       <h1>Admin dashboard</h1>
-      <p>Accounts, posts, messages and reports — only admins can see this.</p>
+      <p>Accounts, posts, messages, reports and the game — only admins can see this.</p>
       <p class="admin-head-updated">${icon("clock", "icon icon-xs")} ${esc(updated)}</p>
     </div>
     <button type="button" class="btn btn-small admin-refresh-btn"
@@ -3767,6 +3802,10 @@ function adminTabsHtml() {
     ["reports", "Reports", "flag",
       openReports
         ? `<span class="admin-tab-badge" aria-label="${adminNumber(openReports)} open">${adminNumber(openReports)}</span>`
+        : ""],
+    ["game", "Cha Catcher", "gamepad",
+      adminData.game
+        ? `<span class="admin-tab-count">${adminNumber(adminData.game.total_scores)}</span>`
         : ""],
   ].map(([key, label, iconName, badge]) => `
     <button type="button" class="admin-tab ${adminTab === key ? "active" : ""}"
@@ -4105,12 +4144,89 @@ function adminReportsHtml(reports) {
   </section>`;
 }
 
+
+function adminGameScoreRow(row, rank = 0) {
+  const medals = ["🥇", "🥈", "🥉"];
+  return `<div class="admin-row">
+    ${rank ? `<span class="admin-rank admin-rank-${Math.min(rank, 4)}"
+        aria-label="Rank ${rank}">${medals[rank - 1] || rank}</span>` : ""}
+    <div class="admin-row-info">
+      <strong class="truncate">${esc(row.player_name || "Player")}</strong>
+      <div class="sub truncate">${esc(adminNumber(row.score))} pts ·
+        ${esc(row.difficulty || "normal")} · Level ${esc(adminNumber(row.level || 1))} ·
+        caught ${esc(adminNumber(row.caught || 0))} ·
+        ${esc(timeAgo(row.created_at))} · ${esc(adminDate(row.created_at))}</div>
+    </div>
+    <button type="button" class="btn btn-small btn-ghost admin-game-delete"
+      data-action="admin-game-delete" data-id="${esc(row.id)}"
+      data-name="${esc(row.player_name || "Player")}"
+      data-score="${esc(row.score)}"
+      aria-label="Delete this score">${icon("trash", "icon icon-sm")}</button>
+  </div>`;
+}
+
+function adminGameHtml(game) {
+  if (!game) {
+    return `<section class="card admin-panel">
+      ${adminSectionHeadHtml("gamepad", "Cha Catcher",
+        "The game dashboard backend is not set up yet.")}
+      <p class="post-meta">${esc(adminData.gameError || "Run the latest Supabase migration, then refresh.")}</p>
+    </section>`;
+  }
+  const difficultyTiles = (game.by_difficulty || []).map((d) => `
+    <div class="admin-activity-tile">
+      <span class="admin-activity-icon" aria-hidden="true">${icon("gamepad", "icon icon-sm")}</span>
+      <strong>${adminNumber(d.count)}</strong>
+      <span>${esc(d.difficulty)} · best ${adminNumber(d.best)}</span>
+    </div>`).join("");
+  const top = (game.top_scores || []).map((row, i) => adminGameScoreRow(row, i + 1)).join("");
+  const recent = (game.recent_scores || []).map((row) => adminGameScoreRow(row)).join("");
+  const empty = (title, sub) => `<div class="empty-state admin-empty">
+      <span class="empty-icon" aria-hidden="true">${icon("gamepad", "icon icon-lg")}</span>
+      <h2>${esc(title)}</h2><p>${esc(sub)}</p></div>`;
+  return `
+    ${adminSectionHeadHtml("gamepad", "Cha Catcher",
+      "Leaderboard scores, players and moderation for the game.")}
+    <div class="admin-stats">
+      ${adminStatCard("gamepad", "Scores submitted", game.total_scores,
+        `+${adminNumber(game.scores_today)} today`)}
+      ${adminStatCard("users", "Players", game.players,
+        `${adminNumber(game.scores_last_7_days)} scores in 7 days`, "tone-amber")}
+      ${adminStatCard("chart", "Best score", game.best_score,
+        game.best_player ? `by ${game.best_player}` : "no scores yet")}
+      ${adminStatCard("heart", "Average score", game.average_score,
+        "across all submitted games", "tone-amber")}
+    </div>
+    <section class="card admin-panel">
+      ${adminSectionHeadHtml("chart", "Scores by difficulty", "Games submitted on each level.")}
+      <div class="admin-activity">${difficultyTiles}</div>
+    </section>
+    <section class="card admin-panel">
+      ${adminSectionHeadHtml("chart", "Scores, last 14 days", "Submitted games per day.")}
+      ${adminSignupsChartHtml(game.scores_by_day)}
+    </section>
+    <section class="card admin-panel">
+      ${adminSectionHeadHtml("gamepad", "All-time Top 10", "The public leaderboard, exactly as players see it.")}
+      ${top || empty("No scores yet", "The first submitted score will appear here.")}
+    </section>
+    <section class="card admin-panel">
+      ${adminSectionHeadHtml("clock", "Recent scores", "Newest 20 submissions. Delete removes a score from the leaderboard.")}
+      ${recent || empty("No scores yet", "Recent submissions will appear here.")}
+    </section>
+    <p class="post-meta" style="margin-top:14px">
+      <a class="btn btn-small" href="https://mamar-cha-catcher.vercel.app"
+        target="_blank" rel="noopener">${icon("gamepad", "icon icon-sm")} Open Cha Catcher</a>
+    </p>`;
+}
+
 function adminPageHtml() {
   const body = adminTab === "users"
     ? adminUsersHtml(adminData.users)
     : adminTab === "reports"
       ? adminReportsHtml(adminData.reports)
-      : adminOverviewHtml(adminData.overview);
+      : adminTab === "game"
+        ? adminGameHtml(adminData.game)
+        : adminOverviewHtml(adminData.overview);
   return `<div class="admin-page">
     ${adminHeadHtml()}
     ${adminTabsHtml()}
@@ -4122,7 +4238,7 @@ function adminSkeletonHtml() {
   return `<div class="admin-page" role="status" aria-label="Loading admin dashboard">
     ${adminHeadHtml()}
     <div class="admin-skeleton-tabs" aria-hidden="true">
-      <span></span><span></span><span></span>
+      <span></span><span></span><span></span><span></span>
     </div>
     <div class="admin-stats" aria-hidden="true">
       ${"<span class=\"admin-skeleton-card\"></span>".repeat(6)}
@@ -4412,7 +4528,23 @@ function parseRoute(hash = window.location.hash) {
   const query = new URLSearchParams(queryPart);
   const [head, arg] = segments;
   switch (head) {
-    case "home": return { view: "home", params: {}, path: "#/home" };
+    case "home": {
+      // Cha Catcher "Share score" deep link:
+      // #/home?share-score&score=2766&caught=99&combo=5&level=19&difficulty=easy&rank=1
+      if (!query.has("share-score")) return { view: "home", params: {}, path: "#/home" };
+      const num = (key, max) => {
+        const n = Math.floor(Number(query.get(key)));
+        return Number.isFinite(n) && n > 0 ? Math.min(n, max) : 0;
+      };
+      const difficulty = ["easy", "normal", "hard"].includes(query.get("difficulty"))
+        ? query.get("difficulty") : "";
+      const shareScore = {
+        score: num("score", 100000), caught: num("caught", 100000),
+        combo: num("combo", 5), level: num("level", 1000),
+        rank: num("rank", 1000000), difficulty,
+      };
+      return { view: "home", params: { shareScore }, path: raw };
+    }
     case "friends": return { view: "friends", params: {}, path: "#/friends" };
     case "search": {
       const q = query.get("q") || "";
@@ -5538,6 +5670,22 @@ document.addEventListener("click", async (event) => {
           ? "Report resolved."
           : btn.dataset.status === "dismissed"
             ? "Report dismissed." : "Report reopened.");
+        await loadAdminData();
+        if (currentView === "admin") viewEl.innerHTML = adminPageHtml();
+        break;
+      }
+
+      case "admin-game-delete": {
+        const ok = await confirmModal("Delete this score?",
+          `${btn.dataset.name || "Player"}'s score of ${btn.dataset.score || ""} ` +
+          "will be removed from the all-time leaderboard.",
+          "Delete");
+        if (!ok) break;
+        const { error } = await db.rpc("admin_delete_game_score", {
+          score_id: id,
+        });
+        if (error) throw error;
+        toast("Score deleted from the leaderboard.");
         await loadAdminData();
         if (currentView === "admin") viewEl.innerHTML = adminPageHtml();
         break;
