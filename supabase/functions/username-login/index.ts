@@ -19,7 +19,7 @@
 // automatically by Supabase. Never paste those keys into this file or into
 // the website.
 
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient } from "jsr:@supabase/supabase-js@2.121.0";
 
 const ALLOWED_ORIGINS = new Set([
   "https://ironmanironman68.github.io",

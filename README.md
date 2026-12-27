@@ -81,7 +81,7 @@ website address.
 
 **Recommended account-security settings** (Supabase → **Authentication**):
 - **Providers → Email:** keep "Confirm email" on, and set the minimum
-  password length to **8** or more.
+  password length to **10** or more (the website now asks for 10).
 - **Bot and Abuse Protection:** turn on **captcha** (hCaptcha or Turnstile)
   if strangers start creating spam accounts.
 - **Rate Limits:** the defaults are fine; lower them if you see abuse.
@@ -499,3 +499,14 @@ refreshes are coalesced/throttled, and page changes get a subtle fade
 that respects `prefers-reduced-motion`. Notifications has a single
 "Mark all as read" button (top of the list, shown only when there is
 something unread).
+
+
+## Security
+
+A full security audit was done on 2026-12-28 — see **SECURITY.md** for
+what was tested, what was fixed, and the short list of settings only the
+owner can change in Supabase (password length, rate limits, captcha,
+backups). Headlines: no exposed secret keys (only the public anon key,
+protected by Row Level Security), anonymous visitors cannot read any
+table or call admin functions, and `vercel.json` now sends security
+headers (CSP, anti-clickjacking, nosniff) on the Vercel deployment.

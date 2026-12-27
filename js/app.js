@@ -520,14 +520,20 @@ const AVATAR_PRESETS = [
   { id: "girl-6", label: "Girl · white kurti, glasses", group: "girl" },
 ];
 
+// Preset avatar fallback without inline handlers (CSP blocks them):
+// a missing preset image removes itself, initials underneath show.
+document.addEventListener("error", (event) => {
+  const el = event.target;
+  if (el && el.dataset && el.dataset.removeOnError) el.remove();
+}, true);
+
 function avatarPresetById(id) {
   return AVATAR_PRESETS.find((preset) => preset.id === id) || null;
 }
 
 function avatarPresetImg(preset, className = "avatar-preset-img") {
   return `<img class="${className}" alt="" loading="lazy"
-    src="assets/avatars/${preset.id}.jpg"
-    onerror="this.remove()">`;
+    src="assets/avatars/${preset.id}.jpg" data-remove-on-error="1">`;
 }
 
 function isMissingProfileMedia(error) {
@@ -643,8 +649,36 @@ function friendlyError(error) {
   if (/friends-only post can only/i.test(msg)) {
     return "A friends-only post can only be shared with friends.";
   }
-  return msg;
+  if (/slow down/i.test(msg)) return msg;
+  if (/password should be|password.*at least|weak password/i.test(msg)) {
+    return "That password is too short or too weak. Use at least 10 characters.";
+  }
+  if (/rate limit|too many/i.test(msg)) {
+    return "Too many tries. Wait a few minutes and try again.";
+  }
+  if (/failed to fetch|network|load failed/i.test(msg)) {
+    return "Network problem. Check your connection and try again.";
+  }
+  // Never show raw database/API errors (they can leak schema details).
+  // The full error goes to the console via logError for debugging.
+  return "Something went wrong. Please try again.";
 }
+
+/* Client error logging: console only, with a stable prefix so the owner
+   can find problems in devtools. Never logs passwords, tokens, or
+   message content — only the error object the app already received. */
+function logError(context, error) {
+  try {
+    console.error(`[mamar-tong] ${context}:`,
+      (error && error.message) || String(error || "unknown error"));
+  } catch (e) { /* logging must never break the app */ }
+}
+window.addEventListener("error", (event) => {
+  logError("window error", event.error || event.message);
+});
+window.addEventListener("unhandledrejection", (event) => {
+  logError("unhandled rejection", event.reason);
+});
 
 function loadingHtml(text = "Loading…") {
   return `<div class="card loading" role="status">
@@ -719,6 +753,9 @@ function rememberViewHtml(key, html) {
   if (!currentUser || !html) return;
   const clean = cleanHtmlForCache(html);
   viewHtmlCache.set(key, clean);
+  // Inbox/notifications HTML contains private message previews: keep
+  // those in memory only, never in sessionStorage on a shared device.
+  if (key === "inbox" || key === "notifications") return;
   try {
     sessionStorage.setItem(`${VIEW_CACHE_PREFIX}${currentUser.id}:${key}`, clean);
   } catch (e) { /* quota / private mode: memory cache still works */ }
@@ -959,6 +996,7 @@ async function compressImageFile(file) {
 
 async function prepareMediaFile(file, allowAudio = false) {
   let type = validateMediaFile(file, allowAudio);
+  await assertMediaSignature(file);
   let prepared = file;
   if (type === "image") {
     prepared = await compressImageFile(file);
@@ -968,8 +1006,8 @@ async function prepareMediaFile(file, allowAudio = false) {
 }
 
 function mediaExtension(file) {
-  const fromName = /\.([A-Za-z0-9]{2,5})$/.exec(file.name || "");
-  if (fromName) return fromName[1].toLowerCase();
+  // Extension comes from the validated MIME type only — never from the
+  // user's filename, so "photo.html" cannot become a stored .html file.
   const map = {
     "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
     "image/gif": "gif", "video/mp4": "mp4", "video/webm": "webm",
@@ -977,7 +1015,51 @@ function mediaExtension(file) {
     "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/mpeg": "mp3",
     "audio/wav": "wav", "audio/x-wav": "wav",
   };
-  return map[(file.type || "").split(";")[0]] || "bin";
+  return map[(file.type || "").split(";")[0].trim().toLowerCase()] || "bin";
+}
+
+/* Magic-byte sniffing: the declared MIME type is attacker-controlled,
+   so verify the file actually starts like the type it claims. This
+   stops renamed HTML/SVG/script files entering media buckets. */
+async function sniffMediaType(file) {
+  try {
+    const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    const ascii = (start, len) =>
+      String.fromCharCode(...head.slice(start, start + len));
+    if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return "image/jpeg";
+    if (head[0] === 0x89 && ascii(1, 3) === "PNG") return "image/png";
+    if (ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP") return "image/webp";
+    if (ascii(0, 4) === "RIFF" && ascii(8, 4) === "WAVE") return "audio/wav";
+    if (ascii(0, 3) === "GIF") return "image/gif";
+    if (ascii(4, 4) === "ftyp") {
+      const brand = ascii(8, 4);
+      if (brand.startsWith("qt")) return "video/quicktime";
+      if (/M4A|mp4a/i.test(brand)) return "audio/mp4";
+      return "video/mp4";
+    }
+    if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
+      return (file.type || "").startsWith("audio/") ? "audio/webm" : "video/webm";
+    }
+    if (ascii(0, 4) === "OggS") return "audio/ogg";
+    if (ascii(0, 3) === "ID3" || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) {
+      return "audio/mpeg";
+    }
+    return null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function assertMediaSignature(file) {
+  const declared = (file.type || "").split(";")[0].trim().toLowerCase();
+  const sniffed = await sniffMediaType(file);
+  const equivalent = {
+    "audio/x-m4a": "audio/mp4", "audio/x-wav": "audio/wav",
+  };
+  if (!sniffed || (sniffed !== declared && equivalent[declared] !== sniffed)) {
+    throw new Error(
+      "That file does not look like a real photo, video, or audio file.");
+  }
 }
 
 function randomMediaFileName(file) {
@@ -2323,6 +2405,12 @@ async function openProfileCrop(kind, file) {
   }
   if (file.size > 10 * 1024 * 1024) {
     toast(`That photo is ${formatBytes(file.size)} — the limit is 10 MB.`, true);
+    return;
+  }
+  try {
+    await assertMediaSignature(file);
+  } catch (e) {
+    toast("That file does not look like a real photo. Try another one.", true);
     return;
   }
   const url = URL.createObjectURL(file);
@@ -4165,8 +4253,8 @@ function renderAuth(mode = "login", error = "", ok = "") {
       <div class="field">
         <label for="signup-password">Password</label>
         <input id="signup-password" type="password" autocomplete="new-password"
-          minlength="8" required ${disabled}>
-        <div class="hint">At least 8 characters. This is your Mamar Tong account password.</div>
+          minlength="10" required ${disabled}>
+        <div class="hint">At least 10 characters. This is your Mamar Tong account password.</div>
       </div>
       <button type="submit" class="btn btn-primary btn-block" ${disabled}>Create my account</button>
     </form>`;
@@ -4225,8 +4313,8 @@ function renderResetPassword(error = "") {
       <div class="field">
         <label for="reset-password">New password</label>
         <input id="reset-password" type="password" autocomplete="new-password"
-          minlength="8" required>
-        <div class="hint">At least 8 characters.</div>
+          minlength="10" required>
+        <div class="hint">At least 10 characters.</div>
       </div>
       <button type="submit" class="btn btn-primary btn-block">Save new password</button>
     </form>
@@ -4440,7 +4528,7 @@ async function navigate(viewName, params = {}, options = {}) {
     initAutoGrow(viewEl);
     queuePresenceRefresh();
   } catch (error) {
-    console.error(error);
+    logError("app", error);
     viewEl.innerHTML = `${pageHeadHtml("Something went wrong")}
       <div class="card empty-state error-state">
         <span class="empty-icon" aria-hidden="true">${icon("alert", "icon icon-lg")}</span>
@@ -4499,7 +4587,7 @@ async function refreshBadges(force = false) {
       const unread = conversations.reduce((sum, c) => sum + c.unread, 0);
       setBadge("inbox", unread);
     } catch (error) {
-      console.warn("Badge refresh failed", error);
+      logError("badge refresh", error);
     } finally {
       badgeRefreshInFlight = null;
       if (badgeRefreshQueued) {
@@ -4671,7 +4759,7 @@ async function init() {
   db.auth.onAuthStateChange((event, session) => {
     if (event === "PASSWORD_RECOVERY") passwordRecovery = true;
     // Defer: calling Supabase APIs directly inside this callback can deadlock.
-    setTimeout(() => { handleSession(session).catch(console.error); }, 0);
+    setTimeout(() => { handleSession(session).catch((e) => logError("session", e)); }, 0);
   });
 }
 
@@ -5821,7 +5909,7 @@ document.addEventListener("click", async (event) => {
         break;
     }
   } catch (error) {
-    console.error(error);
+    logError("app", error);
     toast(friendlyError(error), true);
   }
 });
@@ -6540,7 +6628,7 @@ document.addEventListener("submit", async (event) => {
       navigate("profile");
     }
   } catch (error) {
-    console.error(error);
+    logError("app", error);
     setBusy(false);
     if (form.id === "edit-post-form") delete form.dataset.saving;
     if (form.id === "login-form") {
@@ -6560,6 +6648,6 @@ document.addEventListener("submit", async (event) => {
 /* ---------------- Go ---------------- */
 
 init().catch((error) => {
-  console.error(error);
+  logError("app", error);
   renderAuth("login", friendlyError(error));
 });
