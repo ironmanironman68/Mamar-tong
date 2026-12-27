@@ -2535,9 +2535,22 @@ img.media-unavailable, video.media-unavailable, audio.media-unavailable {
 }
 .message-bubble.has-media .message-quote { margin: 2px 2px 6px; width: auto; }
 .message-media { display: block; }
+/* Media/voice bubbles take part in long-press + swipe gestures:
+   vertical scrolling still works, horizontal drags reach the handler,
+   and photos don't start a native image drag. */
+.message-media-photo, .message-media-photo img, .message-media-video {
+  touch-action: pan-y;
+  -webkit-user-drag: none; user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
 .message-media-photo {
   display: block; padding: 0; border: none; cursor: zoom-in;
   background: transparent; border-radius: 14px; overflow: hidden;
+}
+/* Reaction pill stays readable where it overlaps a photo/video corner. */
+.message-bubble-wrap:has(.message-bubble.has-media) .message-reaction-pill {
+  z-index: 4;
+  box-shadow: 0 2px 10px rgba(10, 18, 14, 0.35);
 }
 .message-media-photo img,
 .message-media-video {
@@ -2562,20 +2575,29 @@ img.media-unavailable, video.media-unavailable, audio.media-unavailable {
 }
 .chat-card[data-theme="dark"] .media-preview-meta { color: #9ca3af; }
 
-/* Voice player bubble */
+/* Voice player bubble. The player gets an explicit responsive width
+   (not a min-width): a min-width forced the row wider than an incoming
+   bubble could be next to its avatar, so the speed button hung outside
+   the bubble on phones. max-width: 100% + a shrinkable track keep every
+   control inside the bubble at any width. */
+.message-bubble.has-voice { padding: 8px 10px; }
 .voice-player {
-  display: inline-flex; align-items: center; gap: 9px;
-  min-width: min(260px, 62vw); padding: 2px 2px 2px 0;
+  display: flex; align-items: center; gap: 8px;
+  width: min(280px, 68vw); max-width: 100%;
+  min-width: 0; padding: 0;
+  touch-action: pan-y;
 }
+.message.theirs .voice-player { width: min(260px, 60vw); }
 .voice-play-btn {
-  width: 40px; height: 40px; flex: 0 0 auto; border-radius: 50%;
-  border: none; cursor: pointer;
+  width: 38px; height: 38px; flex: 0 0 38px; border-radius: 50%;
+  border: none; cursor: pointer; padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
   background: rgba(127, 127, 127, 0.22); color: inherit;
 }
 .voice-play-btn:hover { background: rgba(127, 127, 127, 0.34); }
 .voice-track {
-  flex: 1 1 auto; height: 5px; border-radius: 999px; overflow: hidden;
+  flex: 1 1 40px; min-width: 24px;
+  height: 5px; border-radius: 999px; overflow: hidden;
   background: rgba(127, 127, 127, 0.32);
 }
 .voice-progress-fill {
@@ -2584,15 +2606,23 @@ img.media-unavailable, video.media-unavailable, audio.media-unavailable {
   transition: width 0.15s linear;
 }
 .voice-time {
+  flex: 0 0 auto;
   font-variant-numeric: tabular-nums; font-size: 0.86rem;
-  min-width: 34px; text-align: right;
+  min-width: 30px; text-align: right; white-space: nowrap;
 }
 .voice-speed-btn {
+  flex: 0 0 auto; white-space: nowrap;
   border: none; cursor: pointer; border-radius: 999px;
-  padding: 4px 9px; font: inherit; font-size: 0.8rem; font-weight: 800;
+  padding: 4px 8px; font: inherit; font-size: 0.8rem; font-weight: 800;
   background: rgba(127, 127, 127, 0.22); color: inherit;
 }
 .voice-audio { display: none; }
+@media (max-width: 340px) {
+  .voice-player { gap: 6px; }
+  .voice-play-btn { width: 34px; height: 34px; flex-basis: 34px; }
+  .voice-time { min-width: 26px; font-size: 0.8rem; }
+  .voice-speed-btn { padding: 3px 6px; }
+}
 
 /* Voice recording bar */
 .voice-record-bar {

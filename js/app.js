@@ -2504,7 +2504,7 @@ function messagesHtml(messages, profiles, isGroup, memberRows = currentChatMembe
       ${mine ? "" : `<span class="message-avatar-slot">${groupEnd ? avatarHtml(sender, "sm") : ""}</span>`}
       <div class="message-main">
         ${!mine && isGroup && groupStart ? `<div class="message-sender truncate" title="${esc(senderName)}">${esc(senderName)}</div>` : ""}
-        <div class="message-bubble-wrap"><div class="message-bubble ${message.media_type ? "has-media" : ""}">${quotedMessageHtml(message, messagesById, profiles, memberRows)}${messageMediaHtml(message)}${String(message.content || "").trim() ? `<span class="message-text">${esc(String(message.content || "").trim())}</span>` : ""}</div>
+        <div class="message-bubble-wrap"><div class="message-bubble ${message.media_type ? "has-media" : ""} ${message.media_type === "audio" ? "has-voice" : ""}">${quotedMessageHtml(message, messagesById, profiles, memberRows)}${messageMediaHtml(message)}${String(message.content || "").trim() ? `<span class="message-text">${esc(String(message.content || "").trim())}</span>` : ""}</div>
           ${message.pending ? "" : `<span class="message-actions">
             <button type="button" class="message-action-btn" data-action="message-react-picker"
               data-id="${esc(message.id)}" aria-label="React to message" title="React">${icon("smile", "icon icon-sm")}</button>
@@ -4967,8 +4967,28 @@ window.addEventListener("scroll", () => closePostReactionPickers(),
   { passive: true, capture: true });
 
 /* Swipe right to reply + long-press to react (touch), mirroring Messenger.
-   Desktop gets hover action buttons on each bubble instead. */
+   Desktop gets hover action buttons on each bubble instead. Gestures work
+   on text, photo, video and voice bubbles alike: a quick tap still does
+   its normal job (photo lightbox, voice play/pause/speed, video controls)
+   because the click is only suppressed after a long-press or a drag. */
 let messageGesture = null;
+let suppressMessageClickUntil = 0;
+let suppressMessageClickId = "";
+
+// After a long-press/swipe on a media or voice bubble, swallow the click
+// that follows pointerup so the lightbox / play / speed does not also fire.
+// Capture phase so native video-control clicks are stopped too. The
+// reaction picker lives outside the bubble wrap, so its clicks pass.
+document.addEventListener("click", (event) => {
+  if (Date.now() > suppressMessageClickUntil) return;
+  const wrap = event.target.closest
+    ? event.target.closest(".message-bubble-wrap") : null;
+  if (!wrap) return;
+  const messageEl = wrap.closest(".message");
+  if (messageEl && messageEl.dataset.messageId !== suppressMessageClickId) return;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
 
 document.addEventListener("contextmenu", (event) => {
   if (event.target.closest && event.target.closest(".message-bubble-wrap")) {
@@ -4980,8 +5000,21 @@ document.addEventListener("pointerdown", (event) => {
   if (currentView !== "chat") return;
   const wrap = event.target.closest
     ? event.target.closest(".message-bubble-wrap") : null;
-  if (!wrap || event.target.closest(
-    "button, video, audio, input, .voice-player, .message-failed-bar")) return;
+  if (!wrap) return;
+  // Only genuinely separate controls opt out: hover action buttons, the
+  // reaction pill, quoted-message jump, failed-send retry/remove, links
+  // and form fields. Photo/voice buttons and the video surface take part
+  // in gestures; taps on them still work via click suppression above.
+  if (event.target.closest(
+    ".message-actions, .message-reaction-pill, .message-quote, " +
+    ".message-failed-bar, input, textarea, select, a[href]")) return;
+  // Native video controls live in a strip along the bottom of the video;
+  // leave that strip alone so scrubbing/play never becomes a swipe.
+  const video = event.target.closest ? event.target.closest("video") : null;
+  if (video && video.getBoundingClientRect) {
+    const rect = video.getBoundingClientRect();
+    if (event.clientY >= rect.bottom - 52) return;
+  }
   const messageEl = wrap.closest(".message");
   if (!messageEl || messageEl.classList.contains("pending-message")) return;
   const message = findChatMessage(messageEl.dataset.messageId);
@@ -5022,6 +5055,11 @@ document.addEventListener("pointermove", (event) => {
     gesture.messageEl.style.setProperty(
       "--swipe-progress", String(Math.min(1, gesture.dx / 56)));
     gesture.messageEl.classList.add("swiping");
+  } else if (gesture.wrap.style.transform) {
+    // Dragged back / turned vertical (scroll): snap back, no reply.
+    gesture.wrap.style.transform = "";
+    gesture.messageEl.style.removeProperty("--swipe-progress");
+    gesture.messageEl.classList.remove("swiping");
   }
 });
 
@@ -5034,6 +5072,13 @@ function endMessageGesture(event, cancelled = false) {
   gesture.wrap.style.transform = "";
   gesture.messageEl.classList.remove("swiping");
   gesture.messageEl.style.removeProperty("--swipe-progress");
+  // A long-press or any real drag is not a tap: stop the trailing click
+  // from opening the lightbox or toggling voice/video playback.
+  if (gesture.longPressed ||
+      Math.abs(gesture.dx) > 10 || Math.abs(gesture.dy) > 10) {
+    suppressMessageClickId = gesture.message.id;
+    suppressMessageClickUntil = Date.now() + 500;
+  }
   if (!cancelled && !gesture.longPressed &&
       swipeReplyTriggered(gesture.dx, gesture.dy)) {
     if (navigator.vibrate) navigator.vibrate(10);

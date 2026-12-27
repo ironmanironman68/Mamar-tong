@@ -315,6 +315,9 @@ supabase/functions/username-login/index.ts
   same reaction again to remove it, and tap the reaction pill on a bubble
   to see who reacted. Swipe a message right — or tap its Reply button —
   to quote it in your reply; tap a quote to jump to the original message.
+  This works on photo, video and voice messages too (a quick tap still
+  opens the photo / plays the voice note; long-press or swipe for
+  react/reply).
 - **Chat settings, nicknames & themes:** tap the chat header (or the gear)
   to open settings. In a group you can rename the group, add people,
   set nicknames, pick a theme and leave; only the group creator can
