@@ -247,6 +247,7 @@ or username + password. There is nothing to install.
 | Username login fails but email login works | Check the function name is exactly `username-login` and JWT verification is **off** for it (Part A2), and that the account's email is confirmed. |
 | Login suddenly fails for everyone | The free Supabase project may have paused — restore it in the Supabase dashboard. |
 | Photo/video/voice says "not set up yet" | Run `supabase/migrations/20261227_media.sql` once in the Supabase SQL Editor (see "Photos, videos & voice messages" below). |
+| Profile picture/cover says "not set up yet" | Run `supabase/migrations/20261227_profile_media.sql` once in the Supabase SQL Editor (see "Profile pictures & cover photos" below). |
 
 ## What's in this folder
 
@@ -400,3 +401,39 @@ and storage rules. Fresh installs get everything from
 `supabase/schema.sql` automatically. Until the migration is run, text
 posts and chats keep working and media buttons politely say media is
 not set up yet.
+
+
+## Profile pictures & cover photos
+
+In **Edit profile** every member can:
+
+- **Upload a profile picture** (JPG/PNG/WebP up to 10 MB) and crop it
+  in a round frame — drag to position, slider to zoom. It is resized to
+  512×512 before upload.
+- **Pick a built-in character avatar** instead: 6 boy + 6 girl
+  illustrated characters (panjabi, tee, hoodie and cap, glasses, kurti,
+  saree-inspired, hijab, dupatta; varied skin tones and backgrounds,
+  including black and white). No file is stored for these.
+- **Use initials** on any avatar color (including black/white), as before.
+- **Upload a cover photo** for the top of their profile (cropped to
+  1600×900), or keep a cover color. Removing the photo/cover falls back
+  to the character/initials and cover color.
+
+Priority everywhere (header, feed, comments, friends, search, inbox,
+chat, notifications, admin): uploaded photo > character > initials.
+Uploads happen when you tap **Save changes**, so other edits are never
+lost; replaced/removed files are deleted from storage.
+
+**Privacy:** files live in a private `profile-media` Supabase Storage
+bucket and are shown through signed links that expire after an hour.
+Any signed-in member can view profile pictures/covers (they are public
+within the site); only the owner can upload or delete in their folder,
+and a database trigger stops a profile pointing at someone else's file.
+
+**One-time setup on an existing install:** run
+`supabase/migrations/20261227_profile_media.sql` once in Supabase →
+**SQL Editor** → **Run** (safe to re-run). It adds the columns, bucket,
+storage rules, and refreshes the admin functions. Fresh installs get
+everything from `supabase/schema.sql` automatically. Until the migration
+is run, Edit profile still saves name/bio/colors and the picture/cover
+options politely say they are not set up yet.

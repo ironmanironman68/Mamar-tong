@@ -230,11 +230,183 @@ function textColorFor(hex) {
   return luminance > 0.72 ? "#1c2420" : "#ffffff";
 }
 
+/* ---------------- Preset character avatars ----------------
+   Built-in boy + girl character profile pictures, drawn as inline SVG
+   (no files to store). Each preset is a friendly illustrated bust:
+   varied skin tones, hair, outfits (panjabi, tee, hoodie, kurti,
+   saree-inspired, hijab, dupatta) and gradient backgrounds, including
+   black and white options. Priority everywhere: uploaded photo >
+   preset character > initials on avatar_color. */
+
+const AVATAR_PRESETS = [
+  { id: "boy-1", label: "Boy · green panjabi", group: "boy",
+    bg: ["#0e7a4f", "#35b57f"], skin: "#c68642", hair: "#1d1712",
+    hairStyle: "short", outfit: "#0a5c3c", outfitStyle: "panjabi", accent: "#f2a541" },
+  { id: "boy-2", label: "Boy · glasses", group: "boy",
+    bg: ["#f2a541", "#ffd08a"], skin: "#a0662c", hair: "#14100d",
+    hairStyle: "curly", outfit: "#e4572e", outfitStyle: "tee", accent: "#fff3df",
+    glasses: true },
+  { id: "boy-3", label: "Boy · cap and hoodie", group: "boy",
+    bg: ["#274156", "#3a86c8"], skin: "#e0ac69", hair: "#2b1d12",
+    hairStyle: "cap", outfit: "#274156", outfitStyle: "hoodie", accent: "#f2a541" },
+  { id: "boy-4", label: "Boy · maroon shirt", group: "boy",
+    bg: ["#7b5ea7", "#b79ce0"], skin: "#8d5524", hair: "#100c0a",
+    hairStyle: "side", outfit: "#7a1f2b", outfitStyle: "shirt", accent: "#ffd9a0",
+    beard: true },
+  { id: "boy-5", label: "Boy · black tee", group: "boy",
+    bg: ["#111111", "#3a3a3a"], skin: "#c68642", hair: "#0d0d0d",
+    hairStyle: "spiky", outfit: "#1c1c1e", outfitStyle: "tee", accent: "#f2a541" },
+  { id: "boy-6", label: "Boy · white panjabi", group: "boy",
+    bg: ["#ffffff", "#ffe9c4"], skin: "#e0ac69", hair: "#241812",
+    hairStyle: "short", outfit: "#f7f2e7", outfitStyle: "panjabi", accent: "#0e7a4f" },
+  { id: "girl-1", label: "Girl · teal kurti", group: "girl",
+    bg: ["#14919b", "#5fd0c5"], skin: "#e0ac69", hair: "#1d120b",
+    hairStyle: "long", outfit: "#0e7a6d", outfitStyle: "kurti", accent: "#ffd166",
+    earrings: true },
+  { id: "girl-2", label: "Girl · rose saree", group: "girl",
+    bg: ["#d94f70", "#ffb3c2"], skin: "#c68642", hair: "#140d0a",
+    hairStyle: "bun", outfit: "#b51f4d", outfitStyle: "saree", accent: "#f2a541",
+    earrings: true },
+  { id: "girl-3", label: "Girl · purple hijab", group: "girl",
+    bg: ["#7b5ea7", "#c9b3ec"], skin: "#e8b98a", hair: "#5b3a8e",
+    hairStyle: "hijab", outfit: "#4b2e83", outfitStyle: "kurti", accent: "#ffd166" },
+  { id: "girl-4", label: "Girl · amber dupatta", group: "girl",
+    bg: ["#f2a541", "#ffe3ae"], skin: "#a0662c", hair: "#180f0a",
+    hairStyle: "braid", outfit: "#c96a1e", outfitStyle: "dupatta", accent: "#0e7a4f",
+    earrings: true },
+  { id: "girl-5", label: "Girl · black outfit", group: "girl",
+    bg: ["#111111", "#44403c"], skin: "#e0ac69", hair: "#0d0a09",
+    hairStyle: "bob", outfit: "#232323", outfitStyle: "kurti", accent: "#f2a541",
+    earrings: true },
+  { id: "girl-6", label: "Girl · white kurti, glasses", group: "girl",
+    bg: ["#ffffff", "#d9f2e3"], skin: "#c68642", hair: "#2b1a10",
+    hairStyle: "long", outfit: "#f7f2e7", outfitStyle: "kurti", accent: "#d94f70",
+    glasses: true, earrings: true },
+];
+
+function avatarPresetById(id) {
+  return AVATAR_PRESETS.find((preset) => preset.id === id) || null;
+}
+
+function avatarPresetSvg(preset) {
+  const p = preset;
+  const gradId = `avgrad-${p.id}`;
+  const backHair = {
+    long: `<path d="M27 88 V40 a23 24 0 0 1 46 0 V88 q-8 5-13 0 V48 H40 V88 q-5 5-13 0z" fill="${p.hair}"/>`,
+    bob: `<path d="M28 72 V40 a22 23 0 0 1 44 0 V72 q-7 6-12 1 V47 H40 V73 q-5 5-12-1z" fill="${p.hair}"/>`,
+    braid: `<path d="M29 66 V40 a21 22 0 0 1 42 0 V62 q-6 4-10 0 V47 H39 V66 q-4 4-10 0z" fill="${p.hair}"/>`,
+    hijab: `<path d="M50 12 a27 28 0 0 1 27 28 c0 16 5 28 10 38 H13 c5-10 10-22 10-38 a27 28 0 0 1 27-28z" fill="${p.hair}"/>`,
+  }[p.hairStyle] || "";
+  const outfitDetails = {
+    panjabi: `<path d="M43 71 L50 84 L57 71" fill="none" stroke="${p.accent}" stroke-width="2.4" stroke-linecap="round"/>
+      <circle cx="50" cy="88" r="1.6" fill="${p.accent}"/><circle cx="50" cy="94" r="1.6" fill="${p.accent}"/>`,
+    tee: `<path d="M41 70 a9 7 0 0 0 18 0" fill="none" stroke="${p.accent}" stroke-width="3" stroke-linecap="round"/>`,
+    hoodie: `<path d="M42 70 l3 12 M58 70 l-3 12" stroke="${p.accent}" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M38 100 l4-10 h16 l4 10" fill="none" stroke="${p.accent}" stroke-width="2.2" stroke-linejoin="round"/>`,
+    shirt: `<path d="M42 70 L50 80 L58 70 L53 69 L50 74 L47 69z" fill="${p.accent}"/>
+      <path d="M50 80 V100" stroke="${p.accent}" stroke-width="2"/>`,
+    kurti: `<path d="M42 70 a8 8 0 0 0 16 0" fill="none" stroke="${p.accent}" stroke-width="2.6" stroke-linecap="round"/>
+      <circle cx="50" cy="83" r="1.7" fill="${p.accent}"/><circle cx="50" cy="90" r="1.7" fill="${p.accent}"/>
+      <circle cx="50" cy="97" r="1.7" fill="${p.accent}"/>`,
+    saree: `<path d="M24 100 L66 68 L78 74 L40 100z" fill="${p.accent}" opacity="0.92"/>
+      <path d="M42 70 a8 8 0 0 0 16 0" fill="none" stroke="${p.accent}" stroke-width="2.6" stroke-linecap="round"/>`,
+    dupatta: `<path d="M28 100 L58 69 L68 72 L44 100z" fill="${p.accent}" opacity="0.9"/>
+      <path d="M42 70 a8 8 0 0 0 16 0" fill="none" stroke="#fff3df" stroke-width="2.4" stroke-linecap="round"/>`,
+  }[p.outfitStyle] || "";
+  const frontHair = {
+    short: `<path d="M31 43 C29 25 40 17 50 17 C61 17 71 26 69 43 C63 33 55 30 47 31 C39 32 34 36 31 43z" fill="${p.hair}"/>`,
+    curly: `<g fill="${p.hair}"><circle cx="35" cy="32" r="8"/><circle cx="44" cy="24" r="9"/>
+      <circle cx="55" cy="23" r="9"/><circle cx="65" cy="31" r="8"/><circle cx="50" cy="29" r="9"/></g>`,
+    spiky: `<path d="M31 44 L34 24 L42 33 L47 18 L54 31 L61 20 L64 34 L70 27 L69 44 C61 34 39 34 31 44z" fill="${p.hair}"/>`,
+    side: `<path d="M31 44 C29 24 42 16 54 18 C66 20 71 30 69 44 C66 32 56 27 44 29 C37 30 33 36 31 44z" fill="${p.hair}"/>`,
+    cap: `<path d="M30 38 a20 17 0 0 1 40 0z" fill="${p.accent}"/>
+      <path d="M27 38 h46 a4 4 0 0 1-4 6 H31 a4 4 0 0 1-4-6z" fill="${p.accent}"/>
+      <circle cx="50" cy="21" r="3" fill="${p.outfit}"/>`,
+    bun: `<circle cx="50" cy="15" r="9" fill="${p.hair}"/>
+      <path d="M31 44 C30 27 40 20 50 20 C60 20 70 27 69 44 C62 34 38 34 31 44z" fill="${p.hair}"/>`,
+    long: `<path d="M31 45 C30 27 40 19 50 19 C60 19 70 27 69 45 C62 33 38 33 31 45z" fill="${p.hair}"/>`,
+    bob: `<path d="M31 45 C30 27 40 19 50 19 C60 19 70 27 69 45 C62 33 38 33 31 45z" fill="${p.hair}"/>`,
+    braid: `<path d="M31 45 C30 27 40 19 50 19 C60 19 70 27 69 45 C62 33 38 33 31 45z" fill="${p.hair}"/>
+      <g fill="${p.hair}"><circle cx="69" cy="62" r="5"/><circle cx="66" cy="71" r="4.6"/>
+      <circle cx="69" cy="80" r="4.2"/><circle cx="66" cy="88" r="3.6"/></g>
+      <circle cx="66" cy="93" r="2.4" fill="${p.accent}"/>`,
+    hijab: `<path d="M50 16 a24 25 0 0 1 24 25 c0 8 2 15 5 21 a27 30 0 0 1-58 0 c3-6 5-13 5-21 a24 25 0 0 1 24-25z"
+      fill="none" stroke="${p.accent}" stroke-width="2.4" opacity="0.75"/>`,
+  }[p.hairStyle] || "";
+  const beard = p.beard
+    ? `<path d="M35 50 a16 17 0 0 0 30 0 a17 18 0 0 1-30 0z" fill="${p.hair}" opacity="0.92"/>
+       <path d="M43 57 a8 6 0 0 0 14 0 a9 7 0 0 1-14 0z" fill="${p.skin}"/>` : "";
+  const glasses = p.glasses
+    ? `<g fill="none" stroke="#26221f" stroke-width="2.2">
+         <circle cx="42" cy="45" r="7"/><circle cx="58" cy="45" r="7"/>
+         <path d="M49 45 h2 M35 43 l-5-2 M65 43 l5-2"/></g>` : "";
+  const earrings = p.earrings
+    ? `<circle cx="30" cy="54" r="2.4" fill="#f2c14e"/><circle cx="70" cy="54" r="2.4" fill="#f2c14e"/>` : "";
+  return `<svg class="avatar-preset-svg" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
+    <defs><linearGradient id="${gradId}" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="${p.bg[0]}"/><stop offset="1" stop-color="${p.bg[1]}"/>
+    </linearGradient></defs>
+    <rect width="100" height="100" fill="url(#${gradId})"/>
+    <circle cx="14" cy="18" r="10" fill="#ffffff" opacity="0.16"/>
+    <circle cx="88" cy="30" r="13" fill="#ffffff" opacity="0.13"/>
+    <circle cx="84" cy="86" r="8" fill="#ffffff" opacity="0.12"/>
+    ${backHair}
+    <path d="M16 100 C18 79 32 69 50 69 C68 69 82 79 84 100z" fill="${p.outfit}"/>
+    ${outfitDetails}
+    <rect x="44" y="57" width="12" height="15" rx="5" fill="${p.skin}"/>
+    <rect x="44" y="57" width="12" height="7" rx="3.5" fill="#000000" opacity="0.12"/>
+    <circle cx="31" cy="46" r="5" fill="${p.skin}"/><circle cx="69" cy="46" r="5" fill="${p.skin}"/>
+    ${earrings}
+    <ellipse cx="50" cy="44" rx="19" ry="21" fill="${p.skin}"/>
+    <ellipse cx="39" cy="53" rx="4.6" ry="2.8" fill="#e87a5d" opacity="0.4"/>
+    <ellipse cx="61" cy="53" rx="4.6" ry="2.8" fill="#e87a5d" opacity="0.4"/>
+    ${beard}
+    <path d="M37 39 q5-3 9-1 M54 38 q4-2 9 1" fill="none" stroke="#2b1a10"
+      stroke-width="2.1" stroke-linecap="round"/>
+    <circle cx="42" cy="45" r="2.3" fill="#211712"/><circle cx="58" cy="45" r="2.3" fill="#211712"/>
+    <circle cx="42.8" cy="44.2" r="0.8" fill="#ffffff"/><circle cx="58.8" cy="44.2" r="0.8" fill="#ffffff"/>
+    <path d="M50 47 q-2 5 1 6" fill="none" stroke="#8a5a33" stroke-width="1.8" stroke-linecap="round"/>
+    <path d="M42 57 q8 7 16 0" fill="none" stroke="#7c3f2c" stroke-width="2.6" stroke-linecap="round"/>
+    ${frontHair}
+    ${glasses}
+  </svg>`;
+}
+
+function isMissingProfileMedia(error) {
+  const msg = (error && error.message) || String(error || "");
+  return /avatar_path|cover_path|avatar_preset|profile-media|bucket not found|schema cache|Could not find the (table|function|column)/i.test(msg);
+}
+
+function profileMediaToast() {
+  toast("Profile pictures and cover photos are not set up yet — the owner needs to run the profile media update in Supabase.", true);
+}
+
 function avatarHtml(profile, size = "md") {
   if (!profile) return `<span class="avatar avatar-${size}" style="background:#999;color:#fff">?</span>`;
   const bg = profile.avatar_color || "#0e7a4f";
+  const initialsSpan = esc(initials(profile.display_name));
+  if (profile.avatar_path) {
+    // Initials sit underneath; if the signed URL fails, they show through.
+    return `<span class="avatar avatar-${size} avatar-photo"
+      style="background:${esc(bg)};color:${textColorFor(bg)}" aria-hidden="true">${initialsSpan}<img
+      class="avatar-photo-img" alt="" loading="lazy"
+      data-media-bucket="profile-media" data-media-path="${esc(profile.avatar_path)}"></span>`;
+  }
+  const preset = avatarPresetById(profile.avatar_preset);
+  if (preset) {
+    return `<span class="avatar avatar-${size} avatar-preset" aria-hidden="true"
+      title="${esc(preset.label)}">${avatarPresetSvg(preset)}</span>`;
+  }
   return `<span class="avatar avatar-${size}" style="background:${esc(bg)};color:${textColorFor(bg)}"
-    aria-hidden="true">${esc(initials(profile.display_name))}</span>`;
+    aria-hidden="true">${initialsSpan}</span>`;
+}
+
+function coverHtml(profile) {
+  const photo = profile && profile.cover_path
+    ? `<img class="cover-photo-img" alt="" loading="lazy"
+        data-media-bucket="profile-media" data-media-path="${esc(profile.cover_path)}">`
+    : "";
+  return `<div class="profile-cover" style="background:${esc(profile.cover_color || "#f2a541")}">${photo}</div>`;
 }
 
 function timeAgo(iso) {
@@ -1533,7 +1705,7 @@ async function renderProfile(params = {}) {
   document.title = `${profile.display_name} (@${profile.username}) · Mamar Tong`;
   viewEl.innerHTML = `
     <section class="card">
-      <div class="profile-cover" style="background:${esc(profile.cover_color)}"></div>
+      ${coverHtml(profile)}
       <div class="profile-head">
         ${avatarHtml(profile, "lg")}
         <div class="who">
@@ -1577,49 +1749,337 @@ function colorName(hex) {
   return found ? found[0] : hex;
 }
 
+/* ---------------- Edit profile: picture + cover ----------------
+   Uploads happen on Save (not immediately), so other edits are never
+   lost: pick a photo -> crop in a modal (drag + zoom) -> preview ->
+   Save uploads the cropped JPEG, then updates the profile row. */
+
+let editProfileState = null;
+let profileCrop = null;
+
+function initEditProfileState() {
+  if (editProfileState) {
+    [editProfileState.pendingAvatarUrl, editProfileState.pendingCoverUrl]
+      .forEach((url) => { if (url) URL.revokeObjectURL(url); });
+  }
+  const p = currentProfile;
+  editProfileState = {
+    mode: p.avatar_path ? "photo" : (p.avatar_preset ? "preset" : "initials"),
+    preset: p.avatar_preset || null,
+    pendingAvatarFile: null,
+    pendingAvatarUrl: "",
+    pendingCoverFile: null,
+    pendingCoverUrl: "",
+    coverRemoved: false,
+  };
+  return editProfileState;
+}
+
+function avatarPresetGridHtml() {
+  const state = editProfileState;
+  const tile = (preset) => `
+    <button type="button" class="preset-tile ${state.mode === "preset" && state.preset === preset.id ? "selected" : ""}"
+      data-action="pick-avatar-preset" data-preset="${preset.id}"
+      role="radio" aria-checked="${state.mode === "preset" && state.preset === preset.id}"
+      aria-label="${esc(preset.label)}" title="${esc(preset.label)}">
+      <span class="preset-tile-art">${avatarPresetSvg(preset)}</span>
+      <span class="preset-tile-check" aria-hidden="true">${icon("check", "icon icon-xs")}</span>
+    </button>`;
+  const group = (key, label) => `
+    <div class="preset-group-label">${label}</div>
+    <div class="preset-grid" role="radiogroup" aria-label="${label} character avatars">
+      ${AVATAR_PRESETS.filter((preset) => preset.group === key).map(tile).join("")}
+    </div>`;
+  return `${group("boy", "Boy characters")}${group("girl", "Girl characters")}
+    <button type="button" class="btn btn-small ${state.mode === "initials" ? "btn-primary" : ""}"
+      id="avatar-initials-btn" data-action="pick-avatar-initials"
+      aria-pressed="${state.mode === "initials"}">
+      ${icon("user", "icon icon-sm")} Use my initials instead</button>`;
+}
+
+function coverPreviewHtml(profile) {
+  const state = editProfileState;
+  if (state && state.pendingCoverUrl) {
+    return `<img class="cover-photo-img" alt="" src="${esc(state.pendingCoverUrl)}">`;
+  }
+  if (profile.cover_path && !(state && state.coverRemoved)) {
+    return `<img class="cover-photo-img" alt="" loading="lazy"
+      data-media-bucket="profile-media" data-media-path="${esc(profile.cover_path)}">`;
+  }
+  return "";
+}
+
+function refreshEditProfilePreviews() {
+  const state = editProfileState;
+  if (!state) return;
+  const avatarBox = document.getElementById("avatar-preview");
+  const coverBox = document.getElementById("cover-preview");
+  const avatarColorInput = document.getElementById("edit-avatar-color");
+  const coverColorInput = document.getElementById("edit-cover-color");
+  if (avatarBox) {
+    if (state.mode === "photo" && state.pendingAvatarUrl) {
+      avatarBox.innerHTML = `<span class="avatar avatar-lg avatar-photo">
+        <img class="avatar-photo-img" alt="" src="${esc(state.pendingAvatarUrl)}"></span>`;
+    } else {
+      avatarBox.innerHTML = avatarHtml({
+        ...currentProfile,
+        avatar_color: avatarColorInput ? avatarColorInput.value : currentProfile.avatar_color,
+        avatar_path: state.mode === "photo" ? currentProfile.avatar_path : null,
+        avatar_preset: state.mode === "preset" ? state.preset : null,
+      }, "lg");
+    }
+  }
+  if (coverBox) {
+    coverBox.style.background = coverColorInput
+      ? coverColorInput.value : currentProfile.cover_color;
+    coverBox.innerHTML = coverPreviewHtml(currentProfile);
+  }
+  const removeAvatar = document.getElementById("avatar-remove-btn");
+  if (removeAvatar) removeAvatar.hidden = state.mode !== "photo";
+  const removeCover = document.getElementById("cover-remove-btn");
+  if (removeCover) {
+    removeCover.hidden = !(state.pendingCoverFile ||
+      (currentProfile.cover_path && !state.coverRemoved));
+  }
+  document.querySelectorAll(".preset-tile").forEach((tile) => {
+    const selected = state.mode === "preset" && state.preset === tile.dataset.preset;
+    tile.classList.toggle("selected", selected);
+    tile.setAttribute("aria-checked", String(selected));
+  });
+  const initialsBtn = document.getElementById("avatar-initials-btn");
+  if (initialsBtn) {
+    initialsBtn.classList.toggle("btn-primary", state.mode === "initials");
+    initialsBtn.setAttribute("aria-pressed", String(state.mode === "initials"));
+  }
+}
+
+/* Crop math (pure, unit-tested): the image is scaled to cover the frame,
+   then zoomed; offsets pan it but it must always cover the frame.
+   Returns the source rectangle to draw into the output canvas. */
+function computeCropRect(naturalW, naturalH, frameW, frameH, zoom, offsetX, offsetY) {
+  const scale0 = Math.max(frameW / naturalW, frameH / naturalH);
+  const scale = scale0 * Math.max(1, zoom || 1);
+  const dispW = naturalW * scale;
+  const dispH = naturalH * scale;
+  const maxOffX = Math.max(0, (dispW - frameW) / 2);
+  const maxOffY = Math.max(0, (dispH - frameH) / 2);
+  const offX = Math.min(maxOffX, Math.max(-maxOffX, offsetX || 0));
+  const offY = Math.min(maxOffY, Math.max(-maxOffY, offsetY || 0));
+  const left = (frameW - dispW) / 2 + offX;
+  const top = (frameH - dispH) / 2 + offY;
+  return {
+    sx: -left / scale, sy: -top / scale,
+    sw: frameW / scale, sh: frameH / scale,
+    dispW, dispH, left, top, offX, offY, scale,
+  };
+}
+
+function applyProfileCropTransform() {
+  if (!profileCrop) return;
+  const frame = document.getElementById("crop-frame");
+  const img = document.getElementById("crop-img");
+  if (!frame || !img) return;
+  const rect = computeCropRect(
+    profileCrop.naturalW, profileCrop.naturalH,
+    frame.clientWidth, frame.clientHeight,
+    profileCrop.zoom, profileCrop.offsetX, profileCrop.offsetY);
+  profileCrop.offsetX = rect.offX;
+  profileCrop.offsetY = rect.offY;
+  img.style.width = `${rect.dispW}px`;
+  img.style.height = `${rect.dispH}px`;
+  img.style.left = `${rect.left}px`;
+  img.style.top = `${rect.top}px`;
+}
+
+async function openProfileCrop(kind, file) {
+  const type = (file.type || "").split(";")[0].toLowerCase();
+  if (!["image/jpeg", "image/png", "image/webp"].includes(type)) {
+    toast("Please choose a JPG, PNG, or WebP photo.", true);
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    toast(`That photo is ${formatBytes(file.size)} — the limit is 10 MB.`, true);
+    return;
+  }
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  try {
+    await new Promise((resolve, reject) => {
+      img.onload = resolve; img.onerror = reject; img.src = url;
+    });
+  } catch (e) {
+    URL.revokeObjectURL(url);
+    toast("That photo could not be opened. Try another one.", true);
+    return;
+  }
+  profileCrop = {
+    kind, url, img,
+    naturalW: img.naturalWidth, naturalH: img.naturalHeight,
+    zoom: 1, offsetX: 0, offsetY: 0,
+  };
+  const isAvatar = kind === "avatar";
+  openModal(`<div class="crop-modal">
+    <h2>${isAvatar ? "Crop profile picture" : "Crop cover photo"}</h2>
+    <p class="post-meta">Drag the photo to position it, use the slider to zoom.</p>
+    <div id="crop-frame" class="crop-frame ${isAvatar ? "crop-frame-avatar" : "crop-frame-cover"}">
+      <img id="crop-img" alt="" src="${esc(url)}" draggable="false">
+    </div>
+    <label class="crop-zoom-label" for="crop-zoom">Zoom</label>
+    <input id="crop-zoom" type="range" min="1" max="3" step="0.01" value="1"
+      aria-label="Zoom">
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" data-action="crop-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" data-action="crop-confirm">
+        ${icon("check", "icon icon-sm")} Use this photo</button>
+    </div>
+  </div>`);
+  const frame = document.getElementById("crop-frame");
+  let drag = null;
+  frame.addEventListener("pointerdown", (event) => {
+    drag = { x: event.clientX, y: event.clientY,
+      offsetX: profileCrop.offsetX, offsetY: profileCrop.offsetY };
+    frame.setPointerCapture(event.pointerId);
+  });
+  frame.addEventListener("pointermove", (event) => {
+    if (!drag || !profileCrop) return;
+    profileCrop.offsetX = drag.offsetX + (event.clientX - drag.x);
+    profileCrop.offsetY = drag.offsetY + (event.clientY - drag.y);
+    applyProfileCropTransform();
+  });
+  const endDrag = () => { drag = null; };
+  frame.addEventListener("pointerup", endDrag);
+  frame.addEventListener("pointercancel", endDrag);
+  applyProfileCropTransform();
+}
+
+function closeProfileCrop() {
+  if (profileCrop && profileCrop.url) URL.revokeObjectURL(profileCrop.url);
+  profileCrop = null;
+  closeModal();
+}
+
+async function confirmProfileCrop() {
+  if (!profileCrop || !editProfileState) return;
+  const crop = profileCrop;
+  const frame = document.getElementById("crop-frame");
+  const isAvatar = crop.kind === "avatar";
+  const outW = isAvatar ? 512 : 1600;
+  const outH = isAvatar ? 512 : 900;
+  const rect = computeCropRect(
+    crop.naturalW, crop.naturalH, frame.clientWidth, frame.clientHeight,
+    crop.zoom, crop.offsetX, crop.offsetY);
+  const canvas = document.createElement("canvas");
+  canvas.width = outW;
+  canvas.height = outH;
+  canvas.getContext("2d").drawImage(
+    crop.img, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, outW, outH);
+  const blob = await new Promise((resolve) =>
+    canvas.toBlob(resolve, "image/jpeg", 0.88));
+  if (!blob) {
+    toast("That photo could not be prepared. Try another one.", true);
+    return;
+  }
+  const file = new File([blob], isAvatar ? "avatar.jpg" : "cover.jpg",
+    { type: "image/jpeg" });
+  if (isAvatar) {
+    if (editProfileState.pendingAvatarUrl) {
+      URL.revokeObjectURL(editProfileState.pendingAvatarUrl);
+    }
+    editProfileState.pendingAvatarFile = file;
+    editProfileState.pendingAvatarUrl = URL.createObjectURL(file);
+    editProfileState.mode = "photo";
+  } else {
+    if (editProfileState.pendingCoverUrl) {
+      URL.revokeObjectURL(editProfileState.pendingCoverUrl);
+    }
+    editProfileState.pendingCoverFile = file;
+    editProfileState.pendingCoverUrl = URL.createObjectURL(file);
+    editProfileState.coverRemoved = false;
+  }
+  closeProfileCrop();
+  refreshEditProfilePreviews();
+  toast(isAvatar
+    ? "Profile picture ready — tap Save changes to apply it."
+    : "Cover photo ready — tap Save changes to apply it.");
+}
+
 function renderEditProfile() {
   const p = currentProfile;
+  const state = initEditProfileState();
   viewEl.innerHTML = `${pageHeadHtml("Edit profile", "How you appear on Mamar Tong.")}
     <section class="card">
-      <div class="profile-preview-cover" id="cover-preview" style="background:${esc(p.cover_color)}"></div>
+      <div class="profile-preview-cover" id="cover-preview" style="background:${esc(p.cover_color)}">${coverPreviewHtml(p)}</div>
       <div style="margin:-34px 0 14px 10px" id="avatar-preview">${avatarHtml(p, "lg")}</div>
       <form id="edit-profile-form">
-        <div class="field">
-          <label for="edit-name">Name</label>
-          <input id="edit-name" type="text" maxlength="80" value="${esc(p.display_name)}" required>
-        </div>
-        <div class="field">
-          <label for="edit-username">Username</label>
-          <input id="edit-username" type="text" maxlength="30" value="${esc(p.username)}"
-            pattern="[a-z0-9_]{3,30}" required>
-          <div class="hint">Lowercase letters, numbers and underscores, 3–30 characters.</div>
-        </div>
-        <div class="field">
-          <label for="edit-bio">Bio</label>
-          <textarea id="edit-bio" class="auto-grow" data-max-height="180" maxlength="300" rows="2">${esc(p.bio)}</textarea>
-        </div>
-        <div class="field">
-          <label for="edit-hometown">Hometown</label>
-          <input id="edit-hometown" type="text" maxlength="80" value="${esc(p.hometown)}">
-        </div>
-        <div class="field">
-          <label>Avatar color</label>
-          ${colorSwatchesHtml("avatar", p.avatar_color)}
-          <div class="swatch-name" id="avatar-color-name">${esc(colorName(p.avatar_color))}</div>
-          <input type="hidden" id="edit-avatar-color" value="${esc(p.avatar_color)}">
-        </div>
-        <div class="field">
-          <label>Cover color</label>
-          ${colorSwatchesHtml("cover", p.cover_color)}
-          <div class="swatch-name" id="cover-color-name">${esc(colorName(p.cover_color))}</div>
-          <input type="hidden" id="edit-cover-color" value="${esc(p.cover_color)}">
-        </div>
+        <section class="edit-section" aria-labelledby="edit-picture-heading">
+          <h2 id="edit-picture-heading">Profile picture</h2>
+          <p class="hint">Upload your own photo, pick a boy or girl character,
+            or use your initials on a color. Photo wins over character.</p>
+          <div class="edit-media-actions">
+            <button type="button" class="btn" data-action="upload-avatar-photo">
+              ${icon("image", "icon icon-sm")} Upload photo</button>
+            <button type="button" class="btn btn-ghost" id="avatar-remove-btn"
+              data-action="remove-avatar-photo" ${state.mode === "photo" ? "" : "hidden"}>
+              ${icon("trash", "icon icon-sm")} Remove photo</button>
+          </div>
+          <input id="profile-avatar-input" type="file" class="visually-hidden"
+            accept="image/jpeg,image/png,image/webp" aria-label="Upload profile picture">
+          ${avatarPresetGridHtml()}
+          <div class="field">
+            <label>Initials color</label>
+            ${colorSwatchesHtml("avatar", p.avatar_color)}
+            <div class="swatch-name" id="avatar-color-name">${esc(colorName(p.avatar_color))}</div>
+            <input type="hidden" id="edit-avatar-color" value="${esc(p.avatar_color)}">
+          </div>
+        </section>
+        <section class="edit-section" aria-labelledby="edit-cover-heading">
+          <h2 id="edit-cover-heading">Cover photo</h2>
+          <p class="hint">A wide photo for the top of your profile
+            (cropped to 1600×900), or keep a cover color.</p>
+          <div class="edit-media-actions">
+            <button type="button" class="btn" data-action="upload-cover-photo">
+              ${icon("image", "icon icon-sm")} Upload cover photo</button>
+            <button type="button" class="btn btn-ghost" id="cover-remove-btn"
+              data-action="remove-cover-photo" ${p.cover_path ? "" : "hidden"}>
+              ${icon("trash", "icon icon-sm")} Remove cover photo</button>
+          </div>
+          <input id="profile-cover-input" type="file" class="visually-hidden"
+            accept="image/jpeg,image/png,image/webp" aria-label="Upload cover photo">
+          <div class="field">
+            <label>Cover color</label>
+            ${colorSwatchesHtml("cover", p.cover_color)}
+            <div class="swatch-name" id="cover-color-name">${esc(colorName(p.cover_color))}</div>
+            <input type="hidden" id="edit-cover-color" value="${esc(p.cover_color)}">
+          </div>
+        </section>
+        <section class="edit-section" aria-labelledby="edit-about-heading">
+          <h2 id="edit-about-heading">About you</h2>
+          <div class="field">
+            <label for="edit-name">Name</label>
+            <input id="edit-name" type="text" maxlength="80" value="${esc(p.display_name)}" required>
+          </div>
+          <div class="field">
+            <label for="edit-username">Username</label>
+            <input id="edit-username" type="text" maxlength="30" value="${esc(p.username)}"
+              pattern="[a-z0-9_]{3,30}" required>
+            <div class="hint">Lowercase letters, numbers and underscores, 3–30 characters.</div>
+          </div>
+          <div class="field">
+            <label for="edit-bio">Bio</label>
+            <textarea id="edit-bio" class="auto-grow" data-max-height="180" maxlength="300" rows="2">${esc(p.bio)}</textarea>
+          </div>
+          <div class="field">
+            <label for="edit-hometown">Hometown</label>
+            <input id="edit-hometown" type="text" maxlength="80" value="${esc(p.hometown)}">
+          </div>
+        </section>
         <div class="composer-row">
           <button type="submit" class="btn btn-primary">${icon("check", "icon icon-sm")} Save changes</button>
           <button type="button" class="btn btn-ghost" data-nav="profile">Cancel</button>
         </div>
       </form>
     </section>`;
+  refreshEditProfilePreviews();
 }
 
 /* ---------------- Views: Inbox & chat ---------------- */
@@ -2775,6 +3235,8 @@ function adminPersonLine(person, subHtml, rank = 0) {
   const profile = {
     display_name: person.display_name || person.author_display_name || "Former member",
     avatar_color: person.avatar_color || person.author_avatar_color,
+    avatar_path: person.avatar_path || person.author_avatar_path || null,
+    avatar_preset: person.avatar_preset || person.author_avatar_preset || null,
   };
   const username = person.username || person.author_username || "";
   return `<div class="admin-row">
@@ -2802,6 +3264,8 @@ function adminOverviewHtml(o) {
       ${avatarHtml({
         display_name: post.author_display_name,
         avatar_color: post.author_avatar_color,
+        avatar_path: post.author_avatar_path || null,
+        avatar_preset: post.author_avatar_preset || null,
       })}
       <div class="admin-row-info">
         <a class="post-author truncate" href="#/post/${esc(post.id)}"
@@ -3004,6 +3468,8 @@ function adminReportsHtml(reports) {
         ${avatarHtml({
           display_name: report.reporter_display_name,
           avatar_color: report.reporter_avatar_color,
+          avatar_path: report.reporter_avatar_path || null,
+          avatar_preset: report.reporter_avatar_preset || null,
         }, "sm")}
         <span class="admin-report-who-text">
           <button type="button" class="admin-inline-link" data-action="open-profile"
@@ -4396,15 +4862,70 @@ document.addEventListener("click", async (event) => {
           s.classList.toggle("selected", selected);
           s.setAttribute("aria-checked", String(selected));
         });
-        if (field === "cover") {
-          document.getElementById("cover-preview").style.background = color;
-        } else {
-          const previewProfile = { ...currentProfile, avatar_color: color };
-          document.getElementById("avatar-preview").innerHTML =
-            avatarHtml(previewProfile, "lg");
-        }
+        refreshEditProfilePreviews();
         break;
       }
+
+      case "pick-avatar-preset": {
+        if (!editProfileState) break;
+        editProfileState.mode = "preset";
+        editProfileState.preset = btn.dataset.preset;
+        refreshEditProfilePreviews();
+        break;
+      }
+
+      case "pick-avatar-initials": {
+        if (!editProfileState) break;
+        editProfileState.mode = "initials";
+        refreshEditProfilePreviews();
+        break;
+      }
+
+      case "upload-avatar-photo": {
+        const input = document.getElementById("profile-avatar-input");
+        if (input) input.click();
+        break;
+      }
+
+      case "upload-cover-photo": {
+        const input = document.getElementById("profile-cover-input");
+        if (input) input.click();
+        break;
+      }
+
+      case "remove-avatar-photo": {
+        if (!editProfileState) break;
+        if (editProfileState.pendingAvatarUrl) {
+          URL.revokeObjectURL(editProfileState.pendingAvatarUrl);
+        }
+        editProfileState.pendingAvatarFile = null;
+        editProfileState.pendingAvatarUrl = "";
+        editProfileState.mode = editProfileState.preset ? "preset" : "initials";
+        refreshEditProfilePreviews();
+        toast("Profile photo will be removed when you save.");
+        break;
+      }
+
+      case "remove-cover-photo": {
+        if (!editProfileState) break;
+        if (editProfileState.pendingCoverUrl) {
+          URL.revokeObjectURL(editProfileState.pendingCoverUrl);
+        }
+        editProfileState.pendingCoverFile = null;
+        editProfileState.pendingCoverUrl = "";
+        editProfileState.coverRemoved = true;
+        refreshEditProfilePreviews();
+        toast("Cover photo will be removed when you save.");
+        break;
+      }
+
+      case "crop-confirm":
+        await confirmProfileCrop();
+        break;
+
+      case "crop-cancel":
+        closeProfileCrop();
+        break;
 
       default:
         break;
@@ -4496,6 +5017,10 @@ document.addEventListener("input", (event) => {
   const el = event.target;
   if (!el.matches) return;
   if (el.matches("textarea.auto-grow")) autoGrow(el);
+  if (el.id === "crop-zoom" && profileCrop) {
+    profileCrop.zoom = Number(el.value) || 1;
+    applyProfileCropTransform();
+  }
   if (el.id === "chat-input") updateChatSendState();
   if (el.id === "admin-user-search") {
     adminUserQuery = el.value;
@@ -4529,6 +5054,15 @@ document.addEventListener("input", (event) => {
 
 document.addEventListener("change", async (event) => {
   const el = event.target;
+  if (el && (el.id === "profile-avatar-input" || el.id === "profile-cover-input")) {
+    const file = el.files && el.files[0];
+    el.value = "";
+    if (file) {
+      await openProfileCrop(
+        el.id === "profile-avatar-input" ? "avatar" : "cover", file);
+    }
+    return;
+  }
   if (el && (el.id === "composer-media-input" || el.id === "chat-media-input")) {
     const file = el.files && el.files[0];
     el.value = "";
@@ -4923,7 +5457,7 @@ document.addEventListener("submit", async (event) => {
           return;
         }
       }
-      const updates = {
+      const baseUpdates = {
         display_name: document.getElementById("edit-name").value.trim(),
         username,
         bio: document.getElementById("edit-bio").value.trim(),
@@ -4931,13 +5465,81 @@ document.addEventListener("submit", async (event) => {
         avatar_color: document.getElementById("edit-avatar-color").value,
         cover_color: document.getElementById("edit-cover-color").value,
       };
-      const { data, error } = await db.from("profiles")
-        .update(updates).eq("id", currentUser.id).select().single();
-      if (error) throw error;
+      const state = editProfileState || initEditProfileState();
+      const oldAvatarPath = currentProfile.avatar_path || null;
+      const oldCoverPath = currentProfile.cover_path || null;
+      const mediaChanged = Boolean(
+        state.pendingAvatarFile || state.pendingCoverFile ||
+        state.coverRemoved ||
+        (state.mode === "photo") !== Boolean(oldAvatarPath) ||
+        (state.mode === "preset" ? state.preset : null) !==
+          (currentProfile.avatar_preset || null) ||
+        (state.mode !== "photo" && oldAvatarPath));
+      let uploadedAvatarPath = null;
+      let uploadedCoverPath = null;
+      let mediaUnavailable = false;
+      const saveProfile = async (updates) => {
+        const { data, error } = await db.from("profiles")
+          .update(updates).eq("id", currentUser.id).select().single();
+        if (error) throw error;
+        return data;
+      };
+      let data = null;
+      if (mediaChanged) {
+        try {
+          if (state.pendingAvatarFile) {
+            uploadedAvatarPath =
+              `${currentUser.id}/avatar-${randomMediaFileName(state.pendingAvatarFile)}`;
+            await uploadMediaFile(
+              "profile-media", uploadedAvatarPath, state.pendingAvatarFile);
+          }
+          if (state.pendingCoverFile) {
+            uploadedCoverPath =
+              `${currentUser.id}/cover-${randomMediaFileName(state.pendingCoverFile)}`;
+            await uploadMediaFile(
+              "profile-media", uploadedCoverPath, state.pendingCoverFile);
+          }
+          const mediaUpdates = {
+            avatar_path: state.mode === "photo"
+              ? (uploadedAvatarPath || oldAvatarPath) : null,
+            avatar_preset: state.mode === "preset" ? state.preset : null,
+            cover_path: state.coverRemoved
+              ? null : (uploadedCoverPath || oldCoverPath),
+          };
+          data = await saveProfile({ ...baseUpdates, ...mediaUpdates });
+        } catch (error) {
+          // Clean up anything uploaded for a save that did not land.
+          if (uploadedAvatarPath) {
+            await removeMediaObject("profile-media", uploadedAvatarPath);
+          }
+          if (uploadedCoverPath) {
+            await removeMediaObject("profile-media", uploadedCoverPath);
+          }
+          if (!isMissingProfileMedia(error)) throw error;
+          // Pre-migration: still save name/bio/colors, keep the edits.
+          mediaUnavailable = true;
+          data = await saveProfile(baseUpdates);
+        }
+      } else {
+        data = await saveProfile(baseUpdates);
+      }
+      if (!mediaUnavailable) {
+        // Best-effort cleanup of replaced / removed files.
+        if (oldAvatarPath && data.avatar_path !== oldAvatarPath) {
+          await removeMediaObject("profile-media", oldAvatarPath);
+        }
+        if (oldCoverPath && data.cover_path !== oldCoverPath) {
+          await removeMediaObject("profile-media", oldCoverPath);
+        }
+      }
       currentProfile = data;
       profileCache.set(data.id, data);
+      editProfileState = null;
       updateShellProfile();
-      toast("Profile saved.");
+      if (mediaUnavailable) profileMediaToast();
+      toast(mediaUnavailable
+        ? "Profile saved (picture/cover options are not set up yet)."
+        : "Profile saved.");
       navigate("profile");
     }
   } catch (error) {

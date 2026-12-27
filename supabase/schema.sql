@@ -38,6 +38,12 @@ create table if not exists public.profiles (
                check (avatar_color ~ '^#[0-9a-fA-F]{6}$'),
   cover_color  text not null default '#f2a541'
                check (cover_color ~ '^#[0-9a-fA-F]{6}$'),
+  -- Uploaded profile picture / cover photo (private 'profile-media'
+  -- bucket; see the profile-media section near the end of this file) and
+  -- built-in boy/girl character avatar preset id.
+  avatar_path   text,
+  cover_path    text,
+  avatar_preset text,
   -- Owner/admin flag. Only the SQL editor / service-role key can set it
   -- (see the admin section near the end of this file).
   is_admin     boolean not null default false,
@@ -1304,7 +1310,7 @@ begin
     'recent_accounts',    coalesce((
       select jsonb_agg(row_to_json(a) order by a.created_at desc)
       from (
-        select username, display_name, avatar_color, is_admin, created_at
+        select username, display_name, avatar_color, avatar_path, avatar_preset, is_admin, created_at
         from public.profiles
         order by created_at desc
         limit 10
@@ -1319,7 +1325,9 @@ begin
                p.created_at,
                author.username as author_username,
                author.display_name as author_display_name,
-               author.avatar_color as author_avatar_color
+               author.avatar_color as author_avatar_color,
+               author.avatar_path as author_avatar_path,
+               author.avatar_preset as author_avatar_preset
         from public.posts p
         join public.profiles author on author.id = p.author_id
         order by p.created_at desc
@@ -1332,10 +1340,13 @@ begin
         select author.username,
                author.display_name,
                author.avatar_color,
+               author.avatar_path,
+               author.avatar_preset,
                count(*) as post_count
         from public.posts p
         join public.profiles author on author.id = p.author_id
-        group by author.username, author.display_name, author.avatar_color
+        group by author.username, author.display_name, author.avatar_color,
+                 author.avatar_path, author.avatar_preset
         order by count(*) desc, author.username
         limit 5
       ) tp
@@ -1366,6 +1377,8 @@ begin
     select p.username,
            p.display_name,
            p.avatar_color,
+           p.avatar_path,
+           p.avatar_preset,
            p.is_admin,
            p.created_at,
            (select count(*) from public.posts po
@@ -1416,6 +1429,8 @@ begin
            reporter.username as reporter_username,
            reporter.display_name as reporter_display_name,
            reporter.avatar_color as reporter_avatar_color,
+           reporter.avatar_path as reporter_avatar_path,
+           reporter.avatar_preset as reporter_avatar_preset,
            target.username as reported_username,
            target.display_name as reported_display_name,
            target.avatar_color as reported_avatar_color,
@@ -2217,6 +2232,158 @@ create policy chat_media_delete on storage.objects
   using (
     bucket_id = 'chat-media'
     and (storage.foldername(name))[2] = auth.uid()::text
+  );
+
+
+
+-- ----------------------------------------------------------------------------
+-- Profile pictures + cover photos (same as
+-- supabase/migrations/20261227_profile_media.sql; folded in here so fresh
+-- installs get it from schema.sql alone).
+-- ----------------------------------------------------------------------------
+
+
+-- ----------------------------------------------------------------------------
+
+alter table public.profiles
+  add column if not exists avatar_path text,
+  add column if not exists cover_path text,
+  add column if not exists avatar_preset text;
+
+-- ----------------------------------------------------------------------------
+-- 2. Constraints
+-- ----------------------------------------------------------------------------
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'profiles_avatar_preset_check'
+      and conrelid = 'public.profiles'::regclass
+  ) then
+    alter table public.profiles
+      add constraint profiles_avatar_preset_check
+      check (avatar_preset is null or avatar_preset in (
+        'boy-1', 'boy-2', 'boy-3', 'boy-4', 'boy-5', 'boy-6',
+        'girl-1', 'girl-2', 'girl-3', 'girl-4', 'girl-5', 'girl-6'
+      ));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'profiles_avatar_path_check'
+      and conrelid = 'public.profiles'::regclass
+  ) then
+    alter table public.profiles
+      add constraint profiles_avatar_path_check
+      check (
+        avatar_path is null
+        or (char_length(avatar_path) between 10 and 300
+            and avatar_path !~ '\.\.'
+            and avatar_path ~ '^[0-9a-fA-F-]{36}/[A-Za-z0-9._-]+$')
+      );
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'profiles_cover_path_check'
+      and conrelid = 'public.profiles'::regclass
+  ) then
+    alter table public.profiles
+      add constraint profiles_cover_path_check
+      check (
+        cover_path is null
+        or (char_length(cover_path) between 10 and 300
+            and cover_path !~ '\.\.'
+            and cover_path ~ '^[0-9a-fA-F-]{36}/[A-Za-z0-9._-]+$')
+      );
+  end if;
+end;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 3. A profile may only point at its owner's own upload folder.
+-- ----------------------------------------------------------------------------
+
+create or replace function public.validate_profile_media()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new.avatar_path is not null
+     and split_part(new.avatar_path, '/', 1) <> new.id::text then
+    raise exception 'Profile picture must be uploaded to your own folder';
+  end if;
+  if new.cover_path is not null
+     and split_part(new.cover_path, '/', 1) <> new.id::text then
+    raise exception 'Cover photo must be uploaded to your own folder';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists profiles_validate_media on public.profiles;
+create trigger profiles_validate_media
+  before insert or update of avatar_path, cover_path, id
+  on public.profiles
+  for each row execute function public.validate_profile_media();
+
+revoke execute on function public.validate_profile_media()
+  from public, anon, authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 4. Column grants: members may write the new profile fields.
+--    (is_admin / created_at / id-on-update stay blocked.)
+-- ----------------------------------------------------------------------------
+
+grant insert (avatar_path, cover_path, avatar_preset)
+  on public.profiles to authenticated;
+grant update (avatar_path, cover_path, avatar_preset)
+  on public.profiles to authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 5. Private storage bucket (10485760 bytes = 10 MB ceiling; the website
+--    crops/resizes to small JPEGs, so real files are far below this).
+-- ----------------------------------------------------------------------------
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'profile-media', 'profile-media', false, 10485760,
+  array['image/jpeg', 'image/png', 'image/webp']
+)
+on conflict (id) do update
+  set public = false,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+-- ----------------------------------------------------------------------------
+-- 6. Storage RLS policies (storage.objects already has RLS enabled).
+-- ----------------------------------------------------------------------------
+
+-- Upload only into your own folder.
+drop policy if exists profile_media_insert on storage.objects;
+create policy profile_media_insert on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'profile-media'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+-- Profile pictures and covers are visible to every signed-in member.
+drop policy if exists profile_media_select on storage.objects;
+create policy profile_media_select on storage.objects
+  for select to authenticated
+  using (bucket_id = 'profile-media');
+
+-- Delete only your own uploads.
+drop policy if exists profile_media_delete on storage.objects;
+create policy profile_media_delete on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'profile-media'
+    and (storage.foldername(name))[1] = auth.uid()::text
   );
 
 
