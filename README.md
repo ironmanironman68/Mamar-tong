@@ -412,8 +412,11 @@ In **Edit profile** every member can:
   512×512 before upload.
 - **Pick a built-in character avatar** instead: 6 boy + 6 girl
   illustrated characters (panjabi, tee, hoodie and cap, glasses, kurti,
-  saree-inspired, hijab, dupatta; varied skin tones and backgrounds,
-  including black and white). No file is stored for these.
+  saree-inspired, hijab, dupatta; varied skin tones and backgrounds).
+  The artwork ships with the site in `assets/avatars/boy-1..6.jpg` and
+  `girl-1..6.jpg` (512×512); only the preset id is stored on the
+  profile. Note: binary assets are not pushed to GitHub, so on GitHub
+  Pages preset images fall back to initials — Vercel serves them.
 - **Use initials** on any avatar color (including black/white), as before.
 - **Upload a cover photo** for the top of their profile (cropped to
   1600×900), or keep a cover color. Removing the photo/cover falls back

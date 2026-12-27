@@ -231,145 +231,37 @@ function textColorFor(hex) {
 }
 
 /* ---------------- Preset character avatars ----------------
-   Built-in boy + girl character profile pictures, drawn as inline SVG
-   (no files to store). Each preset is a friendly illustrated bust:
-   varied skin tones, hair, outfits (panjabi, tee, hoodie, kurti,
-   saree-inspired, hijab, dupatta) and gradient backgrounds, including
-   black and white options. Priority everywhere: uploaded photo >
-   preset character > initials on avatar_color. */
+   Built-in boy + girl character profile pictures: illustrated avatar
+   images in assets/avatars/ (boy-1..6.jpg, girl-1..6.jpg). Ids match
+   the profiles.avatar_preset check constraint, so no migration is
+   needed when artwork changes. Priority everywhere: uploaded photo >
+   preset character > initials on avatar_color. If a preset image is
+   missing (e.g. GitHub Pages, where binary assets are not pushed),
+   the img removes itself and the initials underneath show through. */
 
 const AVATAR_PRESETS = [
-  { id: "boy-1", label: "Boy · green panjabi", group: "boy",
-    bg: ["#0e7a4f", "#35b57f"], skin: "#c68642", hair: "#1d1712",
-    hairStyle: "short", outfit: "#0a5c3c", outfitStyle: "panjabi", accent: "#f2a541" },
-  { id: "boy-2", label: "Boy · glasses", group: "boy",
-    bg: ["#f2a541", "#ffd08a"], skin: "#a0662c", hair: "#14100d",
-    hairStyle: "curly", outfit: "#e4572e", outfitStyle: "tee", accent: "#fff3df",
-    glasses: true },
-  { id: "boy-3", label: "Boy · cap and hoodie", group: "boy",
-    bg: ["#274156", "#3a86c8"], skin: "#e0ac69", hair: "#2b1d12",
-    hairStyle: "cap", outfit: "#274156", outfitStyle: "hoodie", accent: "#f2a541" },
-  { id: "boy-4", label: "Boy · maroon shirt", group: "boy",
-    bg: ["#7b5ea7", "#b79ce0"], skin: "#8d5524", hair: "#100c0a",
-    hairStyle: "side", outfit: "#7a1f2b", outfitStyle: "shirt", accent: "#ffd9a0",
-    beard: true },
-  { id: "boy-5", label: "Boy · black tee", group: "boy",
-    bg: ["#111111", "#3a3a3a"], skin: "#c68642", hair: "#0d0d0d",
-    hairStyle: "spiky", outfit: "#1c1c1e", outfitStyle: "tee", accent: "#f2a541" },
-  { id: "boy-6", label: "Boy · white panjabi", group: "boy",
-    bg: ["#ffffff", "#ffe9c4"], skin: "#e0ac69", hair: "#241812",
-    hairStyle: "short", outfit: "#f7f2e7", outfitStyle: "panjabi", accent: "#0e7a4f" },
-  { id: "girl-1", label: "Girl · teal kurti", group: "girl",
-    bg: ["#14919b", "#5fd0c5"], skin: "#e0ac69", hair: "#1d120b",
-    hairStyle: "long", outfit: "#0e7a6d", outfitStyle: "kurti", accent: "#ffd166",
-    earrings: true },
-  { id: "girl-2", label: "Girl · rose saree", group: "girl",
-    bg: ["#d94f70", "#ffb3c2"], skin: "#c68642", hair: "#140d0a",
-    hairStyle: "bun", outfit: "#b51f4d", outfitStyle: "saree", accent: "#f2a541",
-    earrings: true },
-  { id: "girl-3", label: "Girl · purple hijab", group: "girl",
-    bg: ["#7b5ea7", "#c9b3ec"], skin: "#e8b98a", hair: "#5b3a8e",
-    hairStyle: "hijab", outfit: "#4b2e83", outfitStyle: "kurti", accent: "#ffd166" },
-  { id: "girl-4", label: "Girl · amber dupatta", group: "girl",
-    bg: ["#f2a541", "#ffe3ae"], skin: "#a0662c", hair: "#180f0a",
-    hairStyle: "braid", outfit: "#c96a1e", outfitStyle: "dupatta", accent: "#0e7a4f",
-    earrings: true },
-  { id: "girl-5", label: "Girl · black outfit", group: "girl",
-    bg: ["#111111", "#44403c"], skin: "#e0ac69", hair: "#0d0a09",
-    hairStyle: "bob", outfit: "#232323", outfitStyle: "kurti", accent: "#f2a541",
-    earrings: true },
-  { id: "girl-6", label: "Girl · white kurti, glasses", group: "girl",
-    bg: ["#ffffff", "#d9f2e3"], skin: "#c68642", hair: "#2b1a10",
-    hairStyle: "long", outfit: "#f7f2e7", outfitStyle: "kurti", accent: "#d94f70",
-    glasses: true, earrings: true },
+  { id: "boy-1", label: "Boy · green panjabi", group: "boy" },
+  { id: "boy-2", label: "Boy · curly hair, glasses", group: "boy" },
+  { id: "boy-3", label: "Boy · cap and hoodie", group: "boy" },
+  { id: "boy-4", label: "Boy · beard, maroon shirt", group: "boy" },
+  { id: "boy-5", label: "Boy · spiky hair, black tee", group: "boy" },
+  { id: "boy-6", label: "Boy · white panjabi", group: "boy" },
+  { id: "girl-1", label: "Girl · teal kurti", group: "girl" },
+  { id: "girl-2", label: "Girl · rose saree", group: "girl" },
+  { id: "girl-3", label: "Girl · purple hijab", group: "girl" },
+  { id: "girl-4", label: "Girl · braid, amber dupatta", group: "girl" },
+  { id: "girl-5", label: "Girl · bob, black outfit", group: "girl" },
+  { id: "girl-6", label: "Girl · white kurti, glasses", group: "girl" },
 ];
 
 function avatarPresetById(id) {
   return AVATAR_PRESETS.find((preset) => preset.id === id) || null;
 }
 
-function avatarPresetSvg(preset) {
-  const p = preset;
-  const gradId = `avgrad-${p.id}`;
-  const backHair = {
-    long: `<path d="M27 88 V40 a23 24 0 0 1 46 0 V88 q-8 5-13 0 V48 H40 V88 q-5 5-13 0z" fill="${p.hair}"/>`,
-    bob: `<path d="M28 72 V40 a22 23 0 0 1 44 0 V72 q-7 6-12 1 V47 H40 V73 q-5 5-12-1z" fill="${p.hair}"/>`,
-    braid: `<path d="M29 66 V40 a21 22 0 0 1 42 0 V62 q-6 4-10 0 V47 H39 V66 q-4 4-10 0z" fill="${p.hair}"/>`,
-    hijab: `<path d="M50 12 a27 28 0 0 1 27 28 c0 16 5 28 10 38 H13 c5-10 10-22 10-38 a27 28 0 0 1 27-28z" fill="${p.hair}"/>`,
-  }[p.hairStyle] || "";
-  const outfitDetails = {
-    panjabi: `<path d="M43 71 L50 84 L57 71" fill="none" stroke="${p.accent}" stroke-width="2.4" stroke-linecap="round"/>
-      <circle cx="50" cy="88" r="1.6" fill="${p.accent}"/><circle cx="50" cy="94" r="1.6" fill="${p.accent}"/>`,
-    tee: `<path d="M41 70 a9 7 0 0 0 18 0" fill="none" stroke="${p.accent}" stroke-width="3" stroke-linecap="round"/>`,
-    hoodie: `<path d="M42 70 l3 12 M58 70 l-3 12" stroke="${p.accent}" stroke-width="2.4" stroke-linecap="round"/>
-      <path d="M38 100 l4-10 h16 l4 10" fill="none" stroke="${p.accent}" stroke-width="2.2" stroke-linejoin="round"/>`,
-    shirt: `<path d="M42 70 L50 80 L58 70 L53 69 L50 74 L47 69z" fill="${p.accent}"/>
-      <path d="M50 80 V100" stroke="${p.accent}" stroke-width="2"/>`,
-    kurti: `<path d="M42 70 a8 8 0 0 0 16 0" fill="none" stroke="${p.accent}" stroke-width="2.6" stroke-linecap="round"/>
-      <circle cx="50" cy="83" r="1.7" fill="${p.accent}"/><circle cx="50" cy="90" r="1.7" fill="${p.accent}"/>
-      <circle cx="50" cy="97" r="1.7" fill="${p.accent}"/>`,
-    saree: `<path d="M24 100 L66 68 L78 74 L40 100z" fill="${p.accent}" opacity="0.92"/>
-      <path d="M42 70 a8 8 0 0 0 16 0" fill="none" stroke="${p.accent}" stroke-width="2.6" stroke-linecap="round"/>`,
-    dupatta: `<path d="M28 100 L58 69 L68 72 L44 100z" fill="${p.accent}" opacity="0.9"/>
-      <path d="M42 70 a8 8 0 0 0 16 0" fill="none" stroke="#fff3df" stroke-width="2.4" stroke-linecap="round"/>`,
-  }[p.outfitStyle] || "";
-  const frontHair = {
-    short: `<path d="M31 43 C29 25 40 17 50 17 C61 17 71 26 69 43 C63 33 55 30 47 31 C39 32 34 36 31 43z" fill="${p.hair}"/>`,
-    curly: `<g fill="${p.hair}"><circle cx="35" cy="32" r="8"/><circle cx="44" cy="24" r="9"/>
-      <circle cx="55" cy="23" r="9"/><circle cx="65" cy="31" r="8"/><circle cx="50" cy="29" r="9"/></g>`,
-    spiky: `<path d="M31 44 L34 24 L42 33 L47 18 L54 31 L61 20 L64 34 L70 27 L69 44 C61 34 39 34 31 44z" fill="${p.hair}"/>`,
-    side: `<path d="M31 44 C29 24 42 16 54 18 C66 20 71 30 69 44 C66 32 56 27 44 29 C37 30 33 36 31 44z" fill="${p.hair}"/>`,
-    cap: `<path d="M30 38 a20 17 0 0 1 40 0z" fill="${p.accent}"/>
-      <path d="M27 38 h46 a4 4 0 0 1-4 6 H31 a4 4 0 0 1-4-6z" fill="${p.accent}"/>
-      <circle cx="50" cy="21" r="3" fill="${p.outfit}"/>`,
-    bun: `<circle cx="50" cy="15" r="9" fill="${p.hair}"/>
-      <path d="M31 44 C30 27 40 20 50 20 C60 20 70 27 69 44 C62 34 38 34 31 44z" fill="${p.hair}"/>`,
-    long: `<path d="M31 45 C30 27 40 19 50 19 C60 19 70 27 69 45 C62 33 38 33 31 45z" fill="${p.hair}"/>`,
-    bob: `<path d="M31 45 C30 27 40 19 50 19 C60 19 70 27 69 45 C62 33 38 33 31 45z" fill="${p.hair}"/>`,
-    braid: `<path d="M31 45 C30 27 40 19 50 19 C60 19 70 27 69 45 C62 33 38 33 31 45z" fill="${p.hair}"/>
-      <g fill="${p.hair}"><circle cx="69" cy="62" r="5"/><circle cx="66" cy="71" r="4.6"/>
-      <circle cx="69" cy="80" r="4.2"/><circle cx="66" cy="88" r="3.6"/></g>
-      <circle cx="66" cy="93" r="2.4" fill="${p.accent}"/>`,
-    hijab: `<path d="M50 16 a24 25 0 0 1 24 25 c0 8 2 15 5 21 a27 30 0 0 1-58 0 c3-6 5-13 5-21 a24 25 0 0 1 24-25z"
-      fill="none" stroke="${p.accent}" stroke-width="2.4" opacity="0.75"/>`,
-  }[p.hairStyle] || "";
-  const beard = p.beard
-    ? `<path d="M35 50 a16 17 0 0 0 30 0 a17 18 0 0 1-30 0z" fill="${p.hair}" opacity="0.92"/>
-       <path d="M43 57 a8 6 0 0 0 14 0 a9 7 0 0 1-14 0z" fill="${p.skin}"/>` : "";
-  const glasses = p.glasses
-    ? `<g fill="none" stroke="#26221f" stroke-width="2.2">
-         <circle cx="42" cy="45" r="7"/><circle cx="58" cy="45" r="7"/>
-         <path d="M49 45 h2 M35 43 l-5-2 M65 43 l5-2"/></g>` : "";
-  const earrings = p.earrings
-    ? `<circle cx="30" cy="54" r="2.4" fill="#f2c14e"/><circle cx="70" cy="54" r="2.4" fill="#f2c14e"/>` : "";
-  return `<svg class="avatar-preset-svg" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
-    <defs><linearGradient id="${gradId}" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="${p.bg[0]}"/><stop offset="1" stop-color="${p.bg[1]}"/>
-    </linearGradient></defs>
-    <rect width="100" height="100" fill="url(#${gradId})"/>
-    <circle cx="14" cy="18" r="10" fill="#ffffff" opacity="0.16"/>
-    <circle cx="88" cy="30" r="13" fill="#ffffff" opacity="0.13"/>
-    <circle cx="84" cy="86" r="8" fill="#ffffff" opacity="0.12"/>
-    ${backHair}
-    <path d="M16 100 C18 79 32 69 50 69 C68 69 82 79 84 100z" fill="${p.outfit}"/>
-    ${outfitDetails}
-    <rect x="44" y="57" width="12" height="15" rx="5" fill="${p.skin}"/>
-    <rect x="44" y="57" width="12" height="7" rx="3.5" fill="#000000" opacity="0.12"/>
-    <circle cx="31" cy="46" r="5" fill="${p.skin}"/><circle cx="69" cy="46" r="5" fill="${p.skin}"/>
-    ${earrings}
-    <ellipse cx="50" cy="44" rx="19" ry="21" fill="${p.skin}"/>
-    <ellipse cx="39" cy="53" rx="4.6" ry="2.8" fill="#e87a5d" opacity="0.4"/>
-    <ellipse cx="61" cy="53" rx="4.6" ry="2.8" fill="#e87a5d" opacity="0.4"/>
-    ${beard}
-    <path d="M37 39 q5-3 9-1 M54 38 q4-2 9 1" fill="none" stroke="#2b1a10"
-      stroke-width="2.1" stroke-linecap="round"/>
-    <circle cx="42" cy="45" r="2.3" fill="#211712"/><circle cx="58" cy="45" r="2.3" fill="#211712"/>
-    <circle cx="42.8" cy="44.2" r="0.8" fill="#ffffff"/><circle cx="58.8" cy="44.2" r="0.8" fill="#ffffff"/>
-    <path d="M50 47 q-2 5 1 6" fill="none" stroke="#8a5a33" stroke-width="1.8" stroke-linecap="round"/>
-    <path d="M42 57 q8 7 16 0" fill="none" stroke="#7c3f2c" stroke-width="2.6" stroke-linecap="round"/>
-    ${frontHair}
-    ${glasses}
-  </svg>`;
+function avatarPresetImg(preset, className = "avatar-preset-img") {
+  return `<img class="${className}" alt="" loading="lazy"
+    src="assets/avatars/${preset.id}.jpg"
+    onerror="this.remove()">`;
 }
 
 function isMissingProfileMedia(error) {
@@ -394,8 +286,10 @@ function avatarHtml(profile, size = "md") {
   }
   const preset = avatarPresetById(profile.avatar_preset);
   if (preset) {
-    return `<span class="avatar avatar-${size} avatar-preset" aria-hidden="true"
-      title="${esc(preset.label)}">${avatarPresetSvg(preset)}</span>`;
+    // Initials underneath; if the preset image is unavailable they show.
+    return `<span class="avatar avatar-${size} avatar-preset"
+      style="background:${esc(bg)};color:${textColorFor(bg)}" aria-hidden="true"
+      title="${esc(preset.label)}">${initialsSpan}${avatarPresetImg(preset)}</span>`;
   }
   return `<span class="avatar avatar-${size}" style="background:${esc(bg)};color:${textColorFor(bg)}"
     aria-hidden="true">${initialsSpan}</span>`;
@@ -1782,7 +1676,7 @@ function avatarPresetGridHtml() {
       data-action="pick-avatar-preset" data-preset="${preset.id}"
       role="radio" aria-checked="${state.mode === "preset" && state.preset === preset.id}"
       aria-label="${esc(preset.label)}" title="${esc(preset.label)}">
-      <span class="preset-tile-art">${avatarPresetSvg(preset)}</span>
+      <span class="preset-tile-art">${avatarPresetImg(preset, "preset-tile-img")}</span>
       <span class="preset-tile-check" aria-hidden="true">${icon("check", "icon icon-xs")}</span>
     </button>`;
   const group = (key, label) => `
