@@ -1968,6 +1968,14 @@ function gameBannerHtml() {
       <small>Multiplayer! 3-8 friends, one secret word, one liar.</small></span>
     <span class="badge game-new-badge">NEW</span>
     <span class="game-banner-play">Play</span>
+  </a>
+  <a class="game-banner game-banner-tycoon" href="https://cha-wala-tycoon.vercel.app" target="_blank" rel="noopener"
+      aria-label="Play চা-ওয়ালা টাইকুন, the Mamar Tong tea stall tycoon game">
+    <span class="game-banner-icon">${icon("gamepad")}</span>
+    <span class="game-banner-text"><strong>চা-ওয়ালা টাইকুন 🍵</strong>
+      <small>টং থেকে প্রিমিয়াম ক্যাফে — আউটলেট খুলুন সারা বাংলাদেশে</small></span>
+    <span class="badge game-new-badge">NEW</span>
+    <span class="game-banner-play">Play</span>
   </a>`;
 }
 

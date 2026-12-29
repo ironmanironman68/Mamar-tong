@@ -3003,6 +3003,7 @@ html { scrollbar-gutter: stable; }
   box-shadow: 0 10px 26px rgba(122, 59, 18, 0.30);
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
+.game-banner-tycoon { background: linear-gradient(120deg, #064e3b, #0e7a4f 55%, #b85c14 130%); box-shadow: 0 10px 26px rgba(6, 78, 59, 0.30); }
 .game-banner:hover { transform: translateY(-1px); box-shadow: 0 14px 30px rgba(122, 59, 18, 0.36); }
 .game-banner:active { transform: scale(0.99); }
 .game-banner-icon {
