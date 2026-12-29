@@ -3740,7 +3740,7 @@ async function renderChat(params = {}) {
    normal member calling them directly gets "Admins only" and no data.
    No emails are ever shown. */
 
-let adminTab = "overview";        // overview | users | reports | game | liar
+let adminTab = "overview";        // overview | users | reports | game | liar | tycoon
 let adminReportFilter = "open";   // open | resolved | dismissed | all
 let adminData = null;             // { overview, users, reports, game }
 let adminLoading = false;
@@ -3767,12 +3767,13 @@ async function loadAdminData() {
   // Reports are loaded once with "all" (newest 100) so the filter chips
   // can show real counts and switching filters is instant. The RPC and
   // its admin check are unchanged.
-  const [overview, users, reports, game, liar] = await Promise.all([
+  const [overview, users, reports, game, liar, tycoon] = await Promise.all([
     db.rpc("admin_overview"),
     db.rpc("admin_list_users"),
     db.rpc("admin_list_reports", { status_filter: "all" }),
     db.rpc("admin_game_overview"),
     db.rpc("admin_liar_overview"),
+    db.rpc("admin_game_stats", { p_game: "cha-wala-tycoon" }),
   ]);
   if (overview.error) throw overview.error;
   if (users.error) throw users.error;
@@ -3787,6 +3788,8 @@ async function loadAdminData() {
     gameError: game.error ? friendlyError(game.error) : "",
     liar: liar.error ? null : (liar.data || {}),
     liarError: liar.error ? friendlyError(liar.error) : "",
+    tycoon: tycoon.error ? null : (tycoon.data || {}),
+    tycoonError: tycoon.error ? friendlyError(tycoon.error) : "",
   };
   adminUpdatedAt = new Date();
   return adminData;
@@ -3829,6 +3832,10 @@ function adminTabsHtml() {
     ["liar", "Find the Liar", "flag",
       adminData.liar
         ? `<span class="admin-tab-count">${adminNumber(adminData.liar.active_rooms)}</span>`
+        : ""],
+    ["tycoon", "চা-ওয়ালা টাইকুন", "gamepad",
+      adminData.tycoon
+        ? `<span class="admin-tab-count">${adminNumber(adminData.tycoon.active_now)} playing</span>`
         : ""],
   ].map(([key, label, iconName, badge]) => `
     <button type="button" class="admin-tab ${adminTab === key ? "active" : ""}"
@@ -4310,6 +4317,67 @@ function adminLiarHtml(liar) {
     </p>`;
 }
 
+function adminTycoonPlayerRow(row, rank = 0) {
+  const active = row.last_seen_at
+    && (Date.now() - new Date(row.last_seen_at).getTime() < 2 * 60 * 1000);
+  return `<div class="admin-row">
+    ${rank ? `<span class="admin-rank admin-rank-${Math.min(rank, 4)}" aria-label="Rank ${rank}">${rank}</span>` : ""}
+    <div class="admin-row-info">
+      <strong class="truncate">${esc(row.player_name || "Guest")}${active ? " 🟢" : ""}</strong>
+      <div class="sub truncate">Day ${adminNumber(row.day)} · ${adminNumber(row.outlets)} outlets${row.prestige ? ` · 👑×${adminNumber(row.prestige)}` : ""}
+        · served ${adminNumber(row.served)} · ${adminNumber(row.sessions)} visits
+        · ${active ? "playing now" : esc(timeAgo(row.last_seen_at))}</div>
+    </div>
+    <strong>৳${adminNumber(row.taka)}</strong>
+  </div>`;
+}
+
+function adminTycoonHtml(tycoon) {
+  if (!tycoon) {
+    return `<section class="card admin-panel">
+      ${adminSectionHeadHtml("gamepad", "চা-ওয়ালা টাইকুন",
+        "The player-stats backend is not set up yet.")}
+      <p class="post-meta">${esc(adminData.tycoonError || "Run the game-stats Supabase migration, then refresh.")}</p>
+    </section>`;
+  }
+  const top = (tycoon.top_players || [])
+    .map((row, i) => adminTycoonPlayerRow(row, i + 1)).join("");
+  const recent = (tycoon.recent_players || [])
+    .map((row) => adminTycoonPlayerRow(row)).join("");
+  const empty = (title, sub) => `<div class="empty-state admin-empty">
+      <span class="empty-icon" aria-hidden="true">${icon("gamepad", "icon icon-lg")}</span>
+      <h2>${esc(title)}</h2><p>${esc(sub)}</p></div>`;
+  return `
+    ${adminSectionHeadHtml("gamepad", "চা-ওয়ালা টাইকুন",
+      "How many people are playing the tea-stall tycoon game. Players are anonymous per phone; 🟢 means playing right now.")}
+    <div class="admin-stats">
+      ${adminStatCard("users", "Playing now", tycoon.active_now,
+        "active in the last 2 minutes")}
+      ${adminStatCard("users", "Total players", tycoon.total_players,
+        `+${adminNumber(tycoon.new_today)} new today`, "tone-amber")}
+      ${adminStatCard("chart", "Players today", tycoon.players_today,
+        `${adminNumber(tycoon.players_7d)} in the last 7 days`)}
+      ${adminStatCard("gamepad", "Total visits", tycoon.total_sessions,
+        "separate play sessions", "tone-amber")}
+    </div>
+    <section class="card admin-panel">
+      ${adminSectionHeadHtml("chart", "Players, last 14 days", "Different players seen per day.")}
+      ${adminSignupsChartHtml(tycoon.players_by_day)}
+    </section>
+    <section class="card admin-panel">
+      ${adminSectionHeadHtml("gamepad", "Top players", "Richest cha empires, by taka in hand.")}
+      ${top || empty("No players yet", "Stats appear once someone opens the game.")}
+    </section>
+    <section class="card admin-panel">
+      ${adminSectionHeadHtml("clock", "Recent players", "Most recently seen first.")}
+      ${recent || empty("No players yet", "Stats appear once someone opens the game.")}
+    </section>
+    <p class="post-meta" style="margin-top:14px">
+      <a class="btn btn-small" href="https://cha-wala-tycoon.vercel.app"
+        target="_blank" rel="noopener">${icon("gamepad", "icon icon-sm")} Open চা-ওয়ালা টাইকুন</a>
+    </p>`;
+}
+
 function adminPageHtml() {
   const body = adminTab === "users"
     ? adminUsersHtml(adminData.users)
@@ -4319,6 +4387,8 @@ function adminPageHtml() {
         ? adminGameHtml(adminData.game)
         : adminTab === "liar"
           ? adminLiarHtml(adminData.liar)
+          : adminTab === "tycoon"
+            ? adminTycoonHtml(adminData.tycoon)
           : adminOverviewHtml(adminData.overview);
   return `<div class="admin-page">
     ${adminHeadHtml()}
