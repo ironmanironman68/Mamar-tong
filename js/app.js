@@ -3856,7 +3856,7 @@ function adminStatCard(iconName, label, value, sub = "", tone = "") {
   return `<section class="card admin-stat ${tone}">
     <span class="admin-stat-icon" aria-hidden="true">${icon(iconName)}</span>
     <span class="admin-stat-text">
-      <span class="admin-stat-value">${esc(adminNumber(value))}</span>
+      <span class="admin-stat-value">${esc(typeof value === "string" ? value : adminNumber(value))}</span>
       <span class="admin-stat-label">${esc(label)}</span>
       ${sub ? `<span class="admin-stat-sub">${esc(sub)}</span>` : ""}
     </span>
@@ -4317,6 +4317,12 @@ function adminLiarHtml(liar) {
     </p>`;
 }
 
+function adminPlayTime(seconds) {
+  const sec = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (sec < 60) return sec + "s";
+  const h = Math.floor(sec / 3600), min = Math.floor((sec % 3600) / 60);
+  return h ? h + "h " + min + "m" : min + "m";
+}
 function adminTycoonPlayerRow(row, rank = 0) {
   const active = row.last_seen_at
     && (Date.now() - new Date(row.last_seen_at).getTime() < 2 * 60 * 1000);
@@ -4325,7 +4331,7 @@ function adminTycoonPlayerRow(row, rank = 0) {
     <div class="admin-row-info">
       <strong class="truncate">${esc(row.player_name || "Guest")}${active ? " 🟢" : ""}</strong>
       <div class="sub truncate">Day ${adminNumber(row.day)} · ${adminNumber(row.outlets)} outlets${row.prestige ? ` · 👑×${adminNumber(row.prestige)}` : ""}
-        · served ${adminNumber(row.served)} · ${adminNumber(row.sessions)} visits
+        · served ${adminNumber(row.served)} · ${adminNumber(row.sessions)} visits · ⏱ ${adminPlayTime(row.play_seconds)} played
         · ${active ? "playing now" : esc(timeAgo(row.last_seen_at))}</div>
     </div>
     <strong>৳${adminNumber(row.taka)}</strong>
@@ -4359,6 +4365,10 @@ function adminTycoonHtml(tycoon) {
         `${adminNumber(tycoon.players_7d)} in the last 7 days`)}
       ${adminStatCard("gamepad", "Total visits", tycoon.total_sessions,
         "separate play sessions", "tone-amber")}
+      ${adminStatCard("clock", "Total playing time", adminPlayTime(tycoon.total_play_seconds),
+        "all players combined")}
+      ${adminStatCard("clock", "Avg per player", adminPlayTime(tycoon.avg_play_seconds),
+        "average playing time", "tone-amber")}
     </div>
     <section class="card admin-panel">
       ${adminSectionHeadHtml("chart", "Players, last 14 days", "Different players seen per day.")}
