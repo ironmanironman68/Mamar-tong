@@ -35,8 +35,13 @@
   <link rel="icon" href="assets/icon-512.png" type="image/png" sizes="512x512">
   <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/icon-512.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Mamar Tong">
   <script>(function(){try{var t=localStorage.getItem("mamar-tong-theme");if(t!=="dark"&&t!=="light"){t=window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="light";}})();</script>
-  <link rel="stylesheet" href="css/styles.css?v=20261230-play-time">
+  <link rel="stylesheet" href="css/styles.css?v=20261231-offline">
 </head>
 <body>
   <!-- Shown when js/config.js still has placeholder values -->
@@ -202,6 +207,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/dist/umd/supabase.min.js"
           integrity="sha384-xPlYsSCG/gQjLwknZeAPdZpraBh7KIZ+GVbdBo3yzz8sCINvO7Kj215CUGYANena"
           crossorigin="anonymous"></script>
-  <script src="js/app.js?v=20261230-play-time"></script>
+  <script src="js/offline.js?v=20261231-offline"></script>
+  <script src="js/app.js?v=20261231-offline"></script>
 </body>
 </html>

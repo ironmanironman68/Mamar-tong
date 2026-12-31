@@ -754,18 +754,18 @@ function rememberViewHtml(key, html) {
   if (!currentUser || !html) return;
   const clean = cleanHtmlForCache(html);
   viewHtmlCache.set(key, clean);
-  // Inbox/notifications HTML contains private message previews: keep
-  // those in memory only, never in sessionStorage on a shared device.
-  if (key === "inbox" || key === "notifications") return;
+  // Offline reading: persist per user in localStorage (feed, inbox,
+  // chats, profile) so the app opens offline with saved content.
+  // Keyed by user id and wiped on logout (clearViewCache).
   try {
-    sessionStorage.setItem(`${VIEW_CACHE_PREFIX}${currentUser.id}:${key}`, clean);
+    localStorage.setItem(`${VIEW_CACHE_PREFIX}${currentUser.id}:${key}`, clean);
   } catch (e) { /* quota / private mode: memory cache still works */ }
 }
 function cachedViewHtml(key) {
   if (viewHtmlCache.has(key)) return viewHtmlCache.get(key);
   if (!currentUser) return "";
   try {
-    const html = sessionStorage.getItem(`${VIEW_CACHE_PREFIX}${currentUser.id}:${key}`) || "";
+    const html = localStorage.getItem(`${VIEW_CACHE_PREFIX}${currentUser.id}:${key}`) || "";
     if (html) viewHtmlCache.set(key, html);
     return html;
   } catch (e) { return ""; }
@@ -773,15 +773,15 @@ function cachedViewHtml(key) {
 function invalidateViewCache(key) {
   viewHtmlCache.delete(key);
   if (!currentUser) return;
-  try { sessionStorage.removeItem(`${VIEW_CACHE_PREFIX}${currentUser.id}:${key}`); }
+  try { localStorage.removeItem(`${VIEW_CACHE_PREFIX}${currentUser.id}:${key}`); }
   catch (e) { /* ignore */ }
 }
 function clearViewCache() {
   viewHtmlCache.clear();
   try {
-    Object.keys(sessionStorage)
+    Object.keys(localStorage)
       .filter((k) => k.startsWith(VIEW_CACHE_PREFIX))
-      .forEach((k) => sessionStorage.removeItem(k));
+      .forEach((k) => localStorage.removeItem(k));
   } catch (e) { /* ignore */ }
 }
 /* Swap view HTML only when it changed — identical re-renders (realtime,
@@ -790,6 +790,25 @@ function paintViewHtml(html) {
   if (viewEl.innerHTML === html) return false;
   viewEl.innerHTML = html;
   return true;
+}
+
+/* Offline (js/offline.js): cached reading + queued sending. */
+const offlineApi = () => window.MTOffline || null;
+const isOfflineNow = () => !navigator.onLine;
+const isNetworkError = (error) => {
+  const api = offlineApi();
+  return api ? api.isNetworkError(error) : isOfflineNow();
+};
+function offlineNoticeHtml() {
+  return `<div class="offline-notice" role="status"><span aria-hidden="true">📴</span>
+    <span><strong>অফলাইন — you are offline.</strong> Showing saved chats and feed.
+    New messages/posts will queue as ⏳ Pending and send automatically when
+    internet returns; friends cannot receive them while you are offline.</span></div>`;
+}
+function viewCacheKeyFor(viewName, params = {}) {
+  if (viewName === "chat") return `chat:${params.id || ""}`;
+  if (viewName === "profile") return `profile:${params.username || params.id || "me"}`;
+  return viewName;
 }
 
 function emptyHtml(iconName, text, title = "") {
@@ -1722,6 +1741,14 @@ async function setPostReaction(btn, postId, next) {
       if (error) throw error;
     }
   } catch (error) {
+    if (isNetworkError(error)) {
+      try {
+        await queueOutboxItem("post-reaction",
+          { post_id: postId, reaction: next });
+        toast("📴 Offline — reaction queued.");
+        return;
+      } catch (e) { /* roll back below */ }
+    }
     renderReactButton(btn, previous);
     updateReactionSummary(card, next, previous);
     const msg = (error && error.message) || "";
@@ -2033,6 +2060,8 @@ async function renderHome(params = {}) {
     feed.innerHTML = feedHtml;
   }
   rememberViewHtml("home", viewEl.innerHTML);
+  const api = offlineApi();
+  if (api) api.cacheSet("feed", data || []);
 }
 
 async function renderFriends() {
@@ -2229,7 +2258,8 @@ async function renderSinglePost(postId, commentId = "") {
 /* ---------------- Views: Profile ---------------- */
 
 async function renderProfile(params = {}) {
-  paintViewHtml(`${pageHeadHtml("Profile", "")}<section class="card" role="status" aria-label="Loading profile">${skeletonRowsHtml(3)}<span class="skeleton skeleton-media"></span></section>`);
+  paintViewHtml(cachedViewHtml(viewCacheKeyFor("profile", params)) ||
+    `${pageHeadHtml("Profile", "")}<section class="card" role="status" aria-label="Loading profile">${skeletonRowsHtml(3)}<span class="skeleton skeleton-media"></span></section>`);
   let profile = null;
   const key = params.username || params.id || "";
   if (!key) {
@@ -2296,6 +2326,7 @@ async function renderProfile(params = {}) {
     <h2 style="margin:18px 0 12px">${isSelf ? "Your posts" : `Posts by ${esc(profile.display_name.split(" ")[0])}`}</h2>
     ${await postsListHtml(posts || [], isSelf ? "You have not posted yet." : "No posts to show here.")}
   `;
+  rememberViewHtml(viewCacheKeyFor("profile", params), viewEl.innerHTML);
 }
 
 function colorSwatchesHtml(field, selected) {
@@ -2725,11 +2756,17 @@ async function loadConversations() {
         : "Former member");
     return { conversation, members, memberRows, others, lastMessage, unread, title };
   }));
-  return items.sort((a, b) => {
+  const sorted = items.sort((a, b) => {
     const aTime = a.lastMessage ? a.lastMessage.created_at : a.conversation.created_at;
     const bTime = b.lastMessage ? b.lastMessage.created_at : b.conversation.created_at;
     return new Date(bTime) - new Date(aTime);
   });
+  const api = offlineApi();
+  if (api) api.cacheSet("inbox", sorted.map((i) => ({
+    conversation: i.conversation, title: i.title, unread: i.unread,
+    lastMessage: i.lastMessage, memberIds: i.members.map((m) => m.id),
+  })));
+  return sorted;
 }
 
 /* Message status: Sent -> Delivered -> Seen.
@@ -2749,6 +2786,7 @@ async function markDelivered(conversationId) {
 }
 
 function messageStatus(message, memberRows, profiles, isGroup) {
+  if (message.queued) return { key: "queued", label: "⏳ Pending — will send when online" };
   if (message.pending) return { key: "sending", label: "Sending…" };
   const created = new Date(message.created_at).getTime();
   const others = (memberRows || []).filter((m) => m.user_id !== currentUser.id);
@@ -2782,7 +2820,7 @@ function messageStatus(message, memberRows, profiles, isGroup) {
 
 function messageStatusHtml(message, memberRows, profiles, isGroup) {
   const status = messageStatus(message, memberRows, profiles, isGroup);
-  const tick = status.key === "sending" ? icon("clock", "icon icon-xs")
+  const tick = (status.key === "sending" || status.key === "queued") ? icon("clock", "icon icon-xs")
     : status.key === "sent" ? icon("check", "icon icon-xs")
     : icon("checkDouble", "icon icon-xs");
   return `<span class="message-status status-${status.key}" title="${esc(status.detail || status.label)}"
@@ -3210,6 +3248,15 @@ async function toggleMessageReaction(messageId, reaction) {
     chatRenderSignature = "";
     await loadChatMessages(currentParams.id, currentChatIsGroup, { force: true });
   } catch (error) {
+    if (isNetworkError(error)) {
+      try {
+        const nextReaction = (own && own.reaction === reaction) ? null : reaction;
+        await queueOutboxItem("message-reaction",
+          { message_id: messageId, reaction: nextReaction });
+        toast("📴 Offline — reaction queued.");
+        return;
+      } catch (e) { /* roll back below */ }
+    }
     currentMessageReactions.set(messageId, rows);
     rerenderChatMessages();
     if (isMissingChatUpgrade(error)) {
@@ -3356,6 +3403,37 @@ async function sendChatMessage({
   }
   const pendingEl = appendPendingMessage(temp, replyTo);
 
+  const queueThisMessage = async () => {
+    const item = await queueOutboxItem("message", {
+      conversation_id: conversationId,
+      sender_id: currentUser.id,
+      content,
+      ...(replyTo ? { reply_to_id: replyTo.id } : {}),
+    }, {
+      tempId,
+      blob: file || null,
+      fileName: file ? file.name : null,
+      mediaType, duration,
+    });
+    temp.queued = true;
+    if (pendingEl) {
+      pendingEl.dataset.messageId = item.tempId;
+      const statusEl = pendingEl.querySelector(".message-status");
+      if (statusEl) {
+        statusEl.className = "message-status status-queued";
+        statusEl.innerHTML = `${icon("clock", "icon icon-xs")}<span>⏳ Pending — will send when online</span>`;
+      }
+      const progress = pendingEl.querySelector(".media-upload-progress");
+      if (progress) progress.remove();
+    }
+    toast("📴 Offline — message queued. It will send when internet returns.");
+    return { ok: true, queued: true, tempId };
+  };
+  if (isOfflineNow() || offlineSessionOnly) {
+    try { return await queueThisMessage(); }
+    catch (e) { /* fall through to normal failure handling */ }
+  }
+
   let uploadedPath = "";
   try {
     const payload = {
@@ -3378,6 +3456,9 @@ async function sendChatMessage({
     if (error) throw error;
   } catch (error) {
     if (uploadedPath) removeMediaObject("chat-media", uploadedPath);
+    if (isNetworkError(error)) {
+      try { return await queueThisMessage(); } catch (e) { /* below */ }
+    }
     if (file) {
       markPendingMessageFailed(tempId, error);
       if (isMissingMedia(error)) mediaToast();
@@ -3397,6 +3478,36 @@ async function sendChatMessage({
   await db.rpc("mark_conversation_read", { conv_id: conversationId });
   refreshBadges();
   return { ok: true, tempId };
+}
+
+/* Re-show this chat's queued (offline) messages after reload/reopen. */
+async function appendQueuedMessages(conversationId) {
+  const api = offlineApi();
+  const box = document.getElementById("chat-messages");
+  if (!api || !box || !currentUser) return;
+  const items = (await api.outboxList(currentUser.id))
+    .filter((i) => i.kind === "message" &&
+      i.payload && i.payload.conversation_id === conversationId);
+  for (const item of items) {
+    if (box.querySelector(`[data-message-id="${CSS.escape(item.tempId || item.id)}"]`)) continue;
+    const temp = {
+      id: item.tempId || item.id,
+      conversation_id: conversationId,
+      sender_id: currentUser.id,
+      content: item.payload.content || "",
+      reply_to_id: item.payload.reply_to_id || null,
+      media_type: item.mediaType || null,
+      media_path: null,
+      local_media_url: item.blob ? URL.createObjectURL(item.blob) : "",
+      media_duration_seconds: item.duration || null,
+      created_at: new Date(item.createdAt).toISOString(),
+      pending: true, queued: true,
+    };
+    const replyTo = temp.reply_to_id
+      ? currentChatMessages.find((m) => m.id === temp.reply_to_id) : null;
+    appendPendingMessage(temp, replyTo);
+  }
+  if (items.length) box.scrollTop = box.scrollHeight;
 }
 
 async function loadChatMessages(conversationId, isGroup, options = {}) {
@@ -3466,6 +3577,10 @@ async function loadChatMessages(conversationId, isGroup, options = {}) {
   pending.forEach((el) => box.appendChild(el));
   chatRenderSignature = signature;
   if (options.scrollToLatest || nearBottom) box.scrollTop = box.scrollHeight;
+  await appendQueuedMessages(conversationId).catch(() => {});
+  rememberViewHtml(`chat:${conversationId}`, viewEl.innerHTML);
+  const api = offlineApi();
+  if (api) api.cacheSet(`messages:${conversationId}`, messages);
 }
 
 function chatThemePickerHtml() {
@@ -3607,7 +3722,9 @@ async function renderChat(params = {}) {
   const preservedScrollTop = sameChatPainted
     ? document.getElementById("chat-messages").scrollTop : 0;
   if (!sameChatPainted) {
-    paintViewHtml(`${pageHeadHtml("Inbox", "Private chats and group adda.")}
+    const cachedChat = cachedViewHtml(`chat:${conversationId}`);
+    if (cachedChat) paintViewHtml(cachedChat);
+    else paintViewHtml(`${pageHeadHtml("Inbox", "Private chats and group adda.")}
     <div class="inbox-layout chat-layout">
       ${currentConversations.length
         ? inboxPanelHtml(currentConversations, conversationId)
@@ -4847,6 +4964,17 @@ async function navigate(viewName, params = {}, options = {}) {
     queuePresenceRefresh();
   } catch (error) {
     logError("app", error);
+    // Offline reading: show the saved view instead of an error page.
+    const cached = cachedViewHtml(viewCacheKeyFor(viewName, params));
+    if (cached && (isOfflineNow() || isNetworkError(error))) {
+      paintViewHtml(offlineNoticeHtml() + cached);
+      hasPaintedView = true;
+      initAutoGrow(viewEl);
+      if (viewName === "chat" && params.id) {
+        appendQueuedMessages(params.id).catch(() => {});
+      }
+      return;
+    }
     viewEl.innerHTML = `${pageHeadHtml("Something went wrong")}
       <div class="card empty-state error-state">
         <span class="empty-icon" aria-hidden="true">${icon("alert", "icon icon-lg")}</span>
@@ -4991,10 +5119,44 @@ function subscribeRealtime() {
 
 /* ---------------- Session handling ---------------- */
 
+async function doLogout() {
+  try { sessionStorage.setItem("mt-explicit-logout", "1"); } catch (e) {}
+  const uid = currentUser && currentUser.id;
+  clearViewCache();
+  const api = offlineApi();
+  if (api) await api.clearUserData(uid).catch(() => {});
+  offlineSessionOnly = false;
+  if (db) { try { await db.auth.signOut(); } catch (e) { /* offline */ } }
+  if (currentProfile) await handleSession(null);
+}
+
 async function handleSession(session) {
   if (!session || !session.user) {
+    // Offline open: no live session could be verified, but this device
+    // has a saved profile from a previous login (wiped on logout).
+    // Show saved chats/feed and queue sends; flush waits for real auth.
+    const api = offlineApi();
+    const saved = api && api.savedProfile();
+    let explicitLogout = false;
+    try { explicitLogout = sessionStorage.getItem("mt-explicit-logout") === "1"; } catch (e) {}
+    if (saved && isOfflineNow() && !explicitLogout && !passwordRecovery) {
+      offlineSessionOnly = true;
+      currentUser = { id: saved.id };
+      currentProfile = saved;
+      profileCache.set(saved.id, saved);
+      if (api) api.setUser(saved.id);
+      authEl.hidden = true; authEl.innerHTML = "";
+      appEl.hidden = false;
+      updateShellProfile();
+      const route = pendingRoute || parseRoute() || { view: "home", params: {} };
+      pendingRoute = null;
+      await navigate(route.view, route.params,
+        { replace: true, path: route.path || routePathFor(route.view, route.params) });
+      return;
+    }
     stopPresence();
     clearViewCache();
+    if (api) api.clearUserData().catch(() => {});
     currentConversations = [];
     hasPaintedView = false;
     currentUser = null;
@@ -5022,6 +5184,23 @@ async function handleSession(session) {
   const { data: profile, error } = await db
     .from("profiles").select(PROFILE_COLUMNS).eq("id", currentUser.id).maybeSingle();
   if (error) {
+    // Offline with a valid saved session: use the cached profile.
+    const api = offlineApi();
+    const saved = api && api.savedProfile();
+    if (saved && saved.id === currentUser.id && isNetworkError(error)) {
+      offlineSessionOnly = false;
+      currentProfile = saved;
+      profileCache.set(saved.id, saved);
+      if (api) api.setUser(saved.id);
+      authEl.hidden = true; authEl.innerHTML = "";
+      appEl.hidden = false;
+      updateShellProfile();
+      const route = pendingRoute || parseRoute() || { view: "home", params: {} };
+      pendingRoute = null;
+      await navigate(route.view, route.params,
+        { replace: true, path: route.path || routePathFor(route.view, route.params) });
+      return;
+    }
     renderAuth("login", friendlyError(error));
     return;
   }
@@ -5032,7 +5211,11 @@ async function handleSession(session) {
   }
 
   currentProfile = profile;
+  offlineSessionOnly = false;
   profileCache.set(profile.id, profile);
+  const api = offlineApi();
+  if (api) { api.saveProfile(profile); api.setUser(profile.id); }
+  try { sessionStorage.removeItem("mt-explicit-logout"); } catch (e) {}
   startPresence();
   authEl.hidden = true;
   authEl.innerHTML = "";
@@ -5046,6 +5229,7 @@ async function handleSession(session) {
       { replace: true, path: route.path || routePathFor(route.view, route.params) });
   }
   refreshBadges();
+  flushOutbox().catch(() => {});
 }
 
 async function init() {
@@ -5066,6 +5250,11 @@ async function init() {
     return;
   }
   if (!window.supabase || !window.supabase.createClient) {
+    const api = offlineApi();
+    if (api && api.savedProfile() && isOfflineNow()) {
+      await handleSession(null); // cached offline open (db stays null)
+      return;
+    }
     document.getElementById("setup-banner").hidden = false;
     renderAuth("login",
       "The Supabase library could not load. Check your internet connection and refresh.");
@@ -5188,6 +5377,14 @@ async function setCommentReaction(btn, commentId, next) {
       if (error) throw error;
     }
   } catch (error) {
+    if (isNetworkError(error)) {
+      try {
+        await queueOutboxItem("comment-reaction",
+          { comment_id: commentId, reaction: next });
+        toast("📴 Offline — reaction queued.");
+        return;
+      } catch (e) { /* roll back below */ }
+    }
     renderCommentReactButton(btn, previous);
     updateCommentReactionSummary(commentEl, next, previous);
     if (isMissingCommentUpgrade(error)) {
@@ -5502,7 +5699,7 @@ document.addEventListener("click", async (event) => {
   }
   if (event.target.closest(".js-logout")) {
     closeMenus();
-    if (db) await db.auth.signOut();
+    await doLogout();
     return;
   }
 
@@ -5560,7 +5757,7 @@ document.addEventListener("click", async (event) => {
       }
 
       case "logout":
-        await db.auth.signOut();
+        await doLogout();
         break;
 
       case "retry-view":
@@ -6556,6 +6753,159 @@ async function signInWithUsername(username, password) {
   // handleSession runs via onAuthStateChange.
 }
 
+/* ---------------- Offline outbox ----------------
+   Messages / posts / comments / reactions composed offline (or hit by a
+   network failure) are stored in IndexedDB via js/offline.js and sent
+   in order when the internet returns. Temp ids are mapped to real ids
+   so replies, comments and reactions on queued items still land. */
+
+let outboxFlushing = false;
+let offlineSessionOnly = false; // restored from cache, no live auth yet
+
+async function queueOutboxItem(kind, payload, extra = {}) {
+  const api = offlineApi();
+  if (!api || !currentUser) throw new Error("Offline queue unavailable");
+  const item = {
+    id: api.tempId(kind),
+    kind,
+    userId: currentUser.id,
+    payload,
+    ...extra,
+  };
+  await api.outboxAdd(item);
+  return item;
+}
+
+async function flushOutbox() {
+  const api = offlineApi();
+  if (!api || !db || !currentUser || offlineSessionOnly || outboxFlushing) return;
+  if (isOfflineNow()) return;
+  outboxFlushing = true;
+  let sentAny = false;
+  try {
+    let items = await api.outboxList(currentUser.id);
+    for (const item of items) {
+      if (isOfflineNow()) break;
+      const idMap = api.idMapGet();
+      if (api.hasUnresolvedTemp(item.payload, idMap)) continue; // wait for parent
+      const payload = api.resolveIds(item.payload, idMap);
+      try {
+        let realId = null;
+        if (item.kind === "message") {
+          const row = { ...payload };
+          if (item.blob) {
+            const file = new File([item.blob], item.fileName || "media",
+              { type: item.blob.type || "application/octet-stream" });
+            row.media_path =
+              `${row.conversation_id}/${currentUser.id}/${randomMediaFileName(file)}`;
+            row.media_type = item.mediaType;
+            if (item.mediaType === "audio" && item.duration) {
+              row.media_duration_seconds = Math.round(item.duration * 10) / 10;
+            }
+            await uploadMediaFile("chat-media", row.media_path, file);
+          }
+          const { data, error } = await db.from("messages")
+            .insert(row).select("id").single();
+          if (error) throw error;
+          realId = data.id;
+        } else if (item.kind === "post") {
+          const row = { ...payload };
+          if (item.blob) {
+            const file = new File([item.blob], item.fileName || "media",
+              { type: item.blob.type || "application/octet-stream" });
+            row.media_path = `${currentUser.id}/${randomMediaFileName(file)}`;
+            row.media_type = item.mediaType;
+            await uploadMediaFile("post-media", row.media_path, file);
+          }
+          const { data, error } = await db.from("posts")
+            .insert(row).select("id").single();
+          if (error) throw error;
+          realId = data.id;
+        } else if (item.kind === "comment") {
+          const { data, error } = await db.from("comments")
+            .insert(payload).select("id").single();
+          if (error) throw error;
+          realId = data.id;
+        } else if (item.kind === "post-reaction") {
+          if (!payload.reaction) {
+            const { error } = await db.from("reactions").delete()
+              .eq("post_id", payload.post_id).eq("user_id", currentUser.id);
+            if (error) throw error;
+          } else {
+            const { error } = await db.from("reactions").upsert(
+              { post_id: payload.post_id, user_id: currentUser.id,
+                reaction: payload.reaction },
+              { onConflict: "post_id,user_id" });
+            if (error) throw error;
+          }
+        } else if (item.kind === "comment-reaction") {
+          if (!payload.reaction) {
+            const { error } = await db.from("comment_reactions").delete()
+              .eq("comment_id", payload.comment_id).eq("user_id", currentUser.id);
+            if (error) throw error;
+          } else {
+            const { error } = await db.from("comment_reactions").upsert(
+              { comment_id: payload.comment_id, user_id: currentUser.id,
+                reaction: payload.reaction },
+              { onConflict: "comment_id,user_id" });
+            if (error) throw error;
+          }
+        } else if (item.kind === "message-reaction") {
+          if (!payload.reaction) {
+            const { error } = await db.from("message_reactions").delete()
+              .eq("message_id", payload.message_id).eq("user_id", currentUser.id);
+            if (error) throw error;
+          } else {
+            const { error } = await db.from("message_reactions").upsert(
+              { message_id: payload.message_id, user_id: currentUser.id,
+                reaction: payload.reaction },
+              { onConflict: "message_id,user_id" });
+            if (error) throw error;
+          }
+        }
+        if (item.tempId && realId) api.idMapSet(item.tempId, realId);
+        await api.outboxRemove(item.id);
+        sentAny = true;
+      } catch (error) {
+        if (isNetworkError(error)) break; // still offline: keep order, retry later
+        // Permanent failure (deleted parent, permission, validation):
+        // drop it honestly instead of blocking the queue forever.
+        logError("outbox", error);
+        await api.outboxRemove(item.id);
+        toast(`A queued ${item.kind} could not be sent and was removed.`, true);
+      }
+    }
+  } finally {
+    outboxFlushing = false;
+    const api2 = offlineApi();
+    if (api2) api2.refreshQueueCount();
+  }
+  if (sentAny) {
+    toast("✅ Queued items sent.");
+    if (currentView === "chat" && currentParams.id) {
+      chatRenderSignature = "";
+      loadChatMessages(currentParams.id, currentChatIsGroup,
+        { force: true, scrollToLatest: true }).catch(() => {});
+    } else if (currentView === "home" || currentView === "inbox") {
+      navigate(currentView, currentParams);
+    }
+    refreshBadges(true);
+  }
+}
+
+window.addEventListener("mt-online", () => {
+  toast("✅ Back online — sending queued items…");
+  if (offlineSessionOnly && db) {
+    db.auth.getSession()
+      .then(({ data }) => handleSession(data.session))
+      .catch(() => {});
+  } else {
+    flushOutbox().catch(() => {});
+    refreshBadges(true);
+  }
+});
+setInterval(() => { flushOutbox().catch(() => {}); }, 30000);
+
 /* ---------------- Form submissions ---------------- */
 
 document.addEventListener("submit", async (event) => {
@@ -6658,6 +7008,24 @@ document.addEventListener("submit", async (event) => {
         toast("Write something, or add a photo or video first.", true);
         return;
       }
+      if (isOfflineNow() || offlineSessionOnly) {
+        const item = await queueOutboxItem("post",
+          { author_id: currentUser.id, content, visibility }, {
+            tempId: offlineApi().tempId("post"),
+            blob: composerMedia ? composerMedia.file : null,
+            fileName: composerMedia ? composerMedia.file.name : null,
+            mediaType: composerMedia ? composerMedia.type : null,
+          });
+        resetTextBox(document.getElementById("composer-text"));
+        setComposerMedia(null);
+        const feed = document.getElementById("feed");
+        if (feed) feed.insertAdjacentHTML("afterbegin",
+          `<section class="card queued-post" data-post-card="${esc(item.tempId)}">
+             <p class="post-meta">⏳ Pending — will post when internet returns</p>
+             <p>${esc(content)}</p></section>`);
+        toast("📴 Offline — post queued. It will post when internet returns.");
+        return;
+      }
       setBusy(true);
       const submitBtnEl = document.getElementById("composer-submit");
       const progress = document.querySelector(
@@ -6686,6 +7054,19 @@ document.addEventListener("submit", async (event) => {
         }
         if (composerMedia && isMissingMedia(error)) {
           mediaToast();
+          return;
+        }
+        if (isNetworkError(error)) {
+          await queueOutboxItem("post",
+            { author_id: currentUser.id, content, visibility }, {
+              tempId: offlineApi().tempId("post"),
+              blob: composerMedia ? composerMedia.file : null,
+              fileName: composerMedia ? composerMedia.file.name : null,
+              mediaType: composerMedia ? composerMedia.type : null,
+            });
+          resetTextBox(document.getElementById("composer-text"));
+          setComposerMedia(null);
+          toast("📴 Connection lost — post queued, will send when internet returns.");
           return;
         }
         throw error;
@@ -6731,8 +7112,22 @@ document.addEventListener("submit", async (event) => {
         if (form.dataset.replyTo) payload.reply_to_user_id = form.dataset.replyTo;
         expandedCommentThreads.add(form.dataset.parent);
       }
+      if (isOfflineNow() || offlineSessionOnly) {
+        await queueOutboxItem("comment", payload,
+          { tempId: offlineApi().tempId("comment") });
+        input.value = "";
+        toast("📴 Offline — comment queued. It will post when internet returns.");
+        return;
+      }
       const { error } = await db.from("comments").insert(payload);
       if (error) {
+        if (isNetworkError(error)) {
+          await queueOutboxItem("comment", payload,
+            { tempId: offlineApi().tempId("comment") });
+          input.value = "";
+          toast("📴 Connection lost — comment queued.");
+          return;
+        }
         if (isReply && isMissingCommentUpgrade(error)) {
           commentRepliesAvailable = false;
           commentReactionsAvailable = false;
@@ -6750,6 +7145,15 @@ document.addEventListener("submit", async (event) => {
       setBusy(true);
       const content = document.getElementById("share-caption").value.trim();
       const visibility = document.getElementById("share-visibility").value;
+      if (isOfflineNow() || offlineSessionOnly) {
+        await queueOutboxItem("post", {
+          author_id: currentUser.id, content, visibility,
+          shared_post_id: form.dataset.post,
+        }, { tempId: offlineApi().tempId("post") });
+        closeModal();
+        toast("📴 Offline — share queued. It will post when internet returns.");
+        return;
+      }
       const { error } = await db.from("posts").insert({
         author_id: currentUser.id,
         content,

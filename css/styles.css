@@ -3050,3 +3050,19 @@ html { scrollbar-gutter: stable; }
 }
 
 .game-banner-mithya{margin-top:10px}
+
+/* Offline PWA: pill, install banner, queued states, cached-view notice */
+.offline-pill{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom));z-index:1200;max-width:calc(100vw - 24px);padding:8px 14px;border-radius:999px;background:#17352a;color:#fdf6e9;font-size:.82rem;font-weight:600;text-align:center;box-shadow:0 6px 24px rgba(0,0,0,.28);pointer-events:none}
+.offline-pill[hidden]{display:none}
+.offline-pill.is-online{background:#0a5c3c}
+body[data-page="home"] .offline-pill{bottom:calc(92px + env(safe-area-inset-bottom))}
+.install-banner{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:1190;display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:16px;background:var(--card,#fffdf7);color:var(--text,#1c2420);border:1px solid var(--border,rgba(0,0,0,.12));box-shadow:0 10px 32px rgba(0,0,0,.22)}
+.install-banner[hidden]{display:none}
+.install-banner-logo{width:40px;height:40px;border-radius:10px;flex:0 0 auto}
+.install-banner-text{display:flex;flex-direction:column;flex:1;min-width:0;font-size:.9rem}
+.install-banner-text small{opacity:.75;font-size:.78rem}
+.install-banner-close{border:0;background:none;font-size:1rem;padding:8px;cursor:pointer;color:inherit}
+.offline-notice{display:flex;gap:8px;align-items:flex-start;padding:10px 14px;margin:0 0 12px;border-radius:14px;background:#fff3d6;color:#5c4300;border:1px solid #ecd28a;font-size:.88rem}
+html[data-theme="dark"] .offline-notice{background:#3a2f14;color:#ffe9b0;border-color:#6b571f}
+.message-status.status-queued{color:var(--cha,#c96a1e);font-weight:700}
+.queued-post{outline:2px dashed var(--cha,#f2a541);outline-offset:-2px}
